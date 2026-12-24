@@ -1,5 +1,6 @@
 const TEXT_LIMITS = { vrchat: 64, x: 64, environment: 64, voice: 64, language: 64, friend: 64, avatar: 64, likes: 120, dislikes: 120 } as const;
-const CHOICES = { palette: ["cyan", "coral", "mint", "lilac"], mode: ["light", "dark"], side: ["left", "right"] } as const;
+const CHOICES = { palette: ["aurora", "sakura", "midnight"], mode: ["light", "dark"], side: ["left", "right"] } as const;
+const LEGACY_PALETTES: Record<string, string> = { cyan: "aurora", mint: "aurora", coral: "sakura", lilac: "midnight" };
 
 type Hours = { start: number; end: number } | null;
 
@@ -17,8 +18,14 @@ const DEFAULTS = {
   ...Object.fromEntries(Object.entries(CHOICES).map(([key, values]) => [key, values[0]])),
 } as unknown as Card;
 
+function renamed(palette: unknown) {
+  return typeof palette === "string" && Object.hasOwn(LEGACY_PALETTES, palette) ? LEGACY_PALETTES[palette] : palette;
+}
+
 export function readCard(data: string): Card {
-  return { ...DEFAULTS, ...(JSON.parse(data) as Partial<Card>) };
+  const card = { ...DEFAULTS, ...(JSON.parse(data) as Partial<Card>) };
+  const palette = CHOICES.palette.find((value) => value === renamed(card.palette)) ?? DEFAULTS.palette;
+  return { ...card, palette };
 }
 
 export function isText(value: unknown, max: number): value is string {
@@ -37,7 +44,8 @@ function parseHours(value: unknown): Hours | undefined {
 
 export function parseCard(body: unknown) {
   if (typeof body !== "object" || body === null) return null;
-  const input = body as Record<string, unknown>;
+  const input: Record<string, unknown> = { ...body };
+  input.palette = renamed(input.palette);
   const { id, name, message = "", links = [] } = input;
   if (typeof id !== "string" || !/^[a-z0-9_-]{3,32}$/.test(id)) return null;
   if (!isText(name, 64) || name.trim() === "" || !isText(message, 200)) return null;

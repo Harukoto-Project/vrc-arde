@@ -133,7 +133,7 @@ describe("写真", () => {
     const first = await upload(alice);
     const [fromBob, fromAlice] = await meet(alice, bob);
     expect(fromBob).toMatchObject({ photo: null });
-    expect(fromAlice).toMatchObject({ photo: first, palette: "cyan" });
+    expect(fromAlice).toMatchObject({ photo: first, palette: "aurora" });
 
     const [encounter] = await encounters(bob);
     expect(encounter!.card).toMatchObject({ photo: first, side: "left" });

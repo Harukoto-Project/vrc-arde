@@ -1,5 +1,3 @@
-//! ARDEのAPI。どの呼び出しも待つので、画面のスレッドからは呼ばない。
-
 use std::fmt;
 use std::ops::Deref;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -47,24 +45,20 @@ pub struct Block {
 
 #[derive(Clone)]
 pub enum Error {
-    /// APIが返したエラー名
     Api(String),
     Network(String),
 }
 
-/// 画面では選んだ言語で表示する。これはコンソール用
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&Lang::Ja.strings().error(self))
     }
 }
 
-/// ビルド時に決まる接続先と署名鍵(build.rs)
 const BASE: &str = env!("ARDE_API_URL");
 const APP_KEY: &str = env!("ARDE_APP_KEY");
 const MAX_PHOTO_RESPONSE: u64 = 8 * 1024 * 1024;
 
-/// サーバー(api/src/index.ts の署名の確認)と同じ組み立て方
 fn sign(app_key: &str, method: &str, path: &str, time: u64, key: &str, body: &[u8]) -> String {
     let message = format!("{method}\n{path}\n{time}\n{}\n{}", hex(&Sha256::digest(key)), hex(&Sha256::digest(body)));
     let mut mac = Hmac::<Sha256>::new_from_slice(app_key.as_bytes()).expect("HMACは任意の長さの鍵を使える");
@@ -102,7 +96,6 @@ impl Api {
     }
 
     fn call(&self, method: Method, path: &str, body: Option<(&str, Vec<u8>)>, invite: &str) -> Result<Response<Body>, Error> {
-        // 署名した内容と同じバイト列を送る
         let (kind, body) = body.unwrap_or_default();
         let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
         let mut request = Request::builder()
@@ -159,7 +152,6 @@ impl Api {
         self.send(Method::DELETE, "/v1/card", None, "")
     }
 
-    /// 同じ room の相手が現れるまで待つ
     pub fn exchange(&self, room: &str, vrc_name: &str) -> Result<Profile, Error> {
         #[derive(Deserialize)]
         struct Matched {
@@ -213,14 +205,13 @@ mod tests {
         let old = json!({ "id": "abc", "name": "n", "vrcName": "v" });
         let profile: super::Profile = serde_json::from_value(old).unwrap();
         assert_eq!((profile.name.as_str(), profile.vrc_name.as_str(), profile.photo.as_deref()), ("n", "v", None));
-        assert_eq!(profile.palette, Palette::Cyan);
-        let new = json!({ "name": "n", "palette": "mint", "photo": "ab", "weekday": { "start": 1, "end": 2 } });
+        assert_eq!(profile.palette, Palette::Aurora);
+        let new = json!({ "name": "n", "palette": "midnight", "photo": "ab", "weekday": { "start": 1, "end": 2 } });
         let profile: super::Profile = serde_json::from_value(new).unwrap();
-        assert_eq!((profile.palette, profile.photo.as_deref()), (Palette::Mint, Some("ab")));
+        assert_eq!((profile.palette, profile.photo.as_deref()), (Palette::Midnight, Some("ab")));
         assert_eq!(profile.weekday.map(|hours| hours.end), Some(2));
     }
 
-    /// サーバー側と同じ値になることを確かめる(期待値は Node の crypto で計算したもの)
     #[test]
     fn signature_matches_the_server() {
         assert_eq!(super::sign("app", "PUT", "/v1/card", 1_700_000_000, "key", b"{}"), "53c09636abe32b6d397f6d985d03e03774223399f264f076652b57df0d481140");

@@ -4,6 +4,7 @@ use cpui::{Bitmap, Color, CursorIcon, FileDialog, IconName, Key, Place, Rect, St
 use super::{Arde, font_kind, profile};
 use crate::card;
 use crate::export;
+use crate::photo::Shot;
 use crate::theme::theme;
 
 pub const SAVE_DIALOG: &str = "save-image";
@@ -22,10 +23,11 @@ impl Arde {
             Subject::Saved => (self.config.lock().unwrap().card.clone(), self.photo.clone()),
             Subject::Received(id) => {
                 let card = self.cards.iter().find(|encounter| encounter.id == id)?.card.card.clone();
-                (card, self.received.get(&id).and_then(|photo| photo.bitmap.clone()))
+                let photo = self.received.get(&id).and_then(|photo| photo.bitmap.clone());
+                (card, photo.map(Shot::new))
             }
         };
-        let bitmap = self.renderer.bitmap(&card, photo.as_ref(), self.lang);
+        let bitmap = self.renderer.bitmap(&card, photo.as_ref(), self.lang, card::Look::default());
         Some((bitmap, card.name))
     }
 
