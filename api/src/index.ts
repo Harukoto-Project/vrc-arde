@@ -23,7 +23,13 @@ app.use("/v1/*", async (c, next) => {
   const key = c.req.header("authorization")?.match(/^Bearer ([0-9a-f]{64})$/)?.[1];
   if (!key) return c.json({ error: "unauthorized" }, 401);
   c.set("keyHash", hex(await sha256(key)));
+  c.header("Cache-Control", "no-store");
   await next();
+});
+
+app.get("/v1/card", async (c) => {
+  const card = await ownCard(c.env.DB, c.get("keyHash"));
+  return card ? c.json(card) : c.json({ error: "no_card" }, 404);
 });
 
 app.put("/v1/card", async (c) => {
@@ -51,6 +57,18 @@ app.put("/v1/card", async (c) => {
   return c.json({ id: input.id });
 });
 
+// 自分の名刺を消すと、相手が受け取った分もすべて消える
+app.delete("/v1/card", async (c) => {
+  const keyHash = c.get("keyHash");
+  const db = c.env.DB;
+  await db.batch([
+    db.prepare("DELETE FROM cards WHERE key_hash = ?").bind(keyHash),
+    db.prepare("DELETE FROM encounters WHERE owner = ?1 OR partner = ?1").bind(keyHash),
+    db.prepare("DELETE FROM blocks WHERE owner = ?1 OR blocked = ?1").bind(keyHash),
+  ]);
+  return c.body(null, 204);
+});
+
 // 同じインスタンスの相手が現れるまで待って、相手の名刺を返す
 app.post("/v1/exchange", async (c) => {
   const body = await c.req.json<unknown>().catch(() => null);
@@ -58,25 +76,91 @@ app.post("/v1/exchange", async (c) => {
   const vrcName = (body as { vrcName?: unknown } | null)?.vrcName ?? "";
   if (!room || !isText(vrcName, 64)) return c.json({ error: "invalid_request" }, 400);
 
-  const profile = await ownProfile(c.env.DB, c.get("keyHash"));
-  if (!profile) return c.json({ error: "no_card" }, 404);
+  const keyHash = c.get("keyHash");
+  const card = await ownCard(c.env.DB, keyHash);
+  if (!card) return c.json({ error: "no_card" }, 404);
 
-  const outcome: Outcome = await c.env.ROOMS.getByName(room).join({ ...profile, vrcName });
-  c.header("Cache-Control", "no-store");
+  const { results } = await c.env.DB.prepare(
+    "SELECT blocked AS other FROM blocks WHERE owner = ?1 UNION SELECT owner FROM blocks WHERE blocked = ?1",
+  )
+    .bind(keyHash)
+    .all<{ other: string }>();
+
+  const outcome: Outcome = await c.env.ROOMS.getByName(room).join({
+    keyHash,
+    profile: { ...card, vrcName },
+    blocked: results.map((row) => row.other),
+  });
   if ("error" in outcome) return c.json(outcome, ERROR_STATUS[outcome.error]);
-  return c.json(outcome);
+
+  const { partner } = outcome;
+  await c.env.DB.prepare("INSERT INTO encounters (owner, partner, data) VALUES (?, ?, ?)")
+    .bind(keyHash, partner.keyHash, JSON.stringify(partner.profile))
+    .run();
+  return c.json({ partner: partner.profile });
 });
 
 app.delete("/v1/exchange", async (c) => {
   const room = roomOf(await c.req.json<unknown>().catch(() => null));
   if (!room) return c.json({ error: "invalid_request" }, 400);
-
-  const profile = await ownProfile(c.env.DB, c.get("keyHash"));
-  if (profile) await c.env.ROOMS.getByName(room).leave(profile.id);
+  await c.env.ROOMS.getByName(room).leave(c.get("keyHash"));
   return c.body(null, 204);
 });
 
-async function ownProfile(db: D1Database, keyHash: string) {
+app.get("/v1/encounters", async (c) => {
+  const { results } = await c.env.DB.prepare(
+    "SELECT id, data, created_at FROM encounters WHERE owner = ? ORDER BY id DESC LIMIT 500",
+  )
+    .bind(c.get("keyHash"))
+    .all<{ id: number; data: string; created_at: string }>();
+  return c.json({
+    encounters: results.map((row) => ({ id: row.id, at: row.created_at, card: JSON.parse(row.data) as Profile })),
+  });
+});
+
+app.delete("/v1/encounters/:id", async (c) => {
+  await c.env.DB.prepare("DELETE FROM encounters WHERE id = ? AND owner = ?")
+    .bind(Number(c.req.param("id")), c.get("keyHash"))
+    .run();
+  return c.body(null, 204);
+});
+
+// ブロックすると二度と組にならず、お互いの受け取った名刺も消える
+app.post("/v1/encounters/:id/block", async (c) => {
+  const keyHash = c.get("keyHash");
+  const db = c.env.DB;
+  const row = await db
+    .prepare("SELECT partner, data FROM encounters WHERE id = ? AND owner = ?")
+    .bind(Number(c.req.param("id")), keyHash)
+    .first<{ partner: string; data: string }>();
+  if (!row) return c.json({ error: "not_found" }, 404);
+
+  await db.batch([
+    db
+      .prepare("INSERT OR IGNORE INTO blocks (owner, blocked, name) VALUES (?, ?, ?)")
+      .bind(keyHash, row.partner, (JSON.parse(row.data) as Profile).name),
+    db
+      .prepare("DELETE FROM encounters WHERE (owner = ?1 AND partner = ?2) OR (owner = ?2 AND partner = ?1)")
+      .bind(keyHash, row.partner),
+  ]);
+  return c.body(null, 204);
+});
+
+app.get("/v1/blocks", async (c) => {
+  const { results } = await c.env.DB.prepare("SELECT id, name FROM blocks WHERE owner = ? ORDER BY id DESC")
+    .bind(c.get("keyHash"))
+    .all<{ id: number; name: string }>();
+  return c.json({ blocks: results });
+});
+
+app.delete("/v1/blocks/:id", async (c) => {
+  await c.env.DB.prepare("DELETE FROM blocks WHERE id = ? AND owner = ?")
+    .bind(Number(c.req.param("id")), c.get("keyHash"))
+    .run();
+  return c.body(null, 204);
+});
+
+async function ownCard(db: D1Database, keyHash: string) {
   const row = await db.prepare("SELECT id, data FROM cards WHERE key_hash = ?").bind(keyHash).first<{ id: string; data: string }>();
   return row && { id: row.id, ...(JSON.parse(row.data) as Card) };
 }

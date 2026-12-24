@@ -11,10 +11,17 @@ export interface Profile {
   vrcName: string;
 }
 
-export type Outcome = { partner: Profile } | { error: "no_partner" | "busy" | "cancelled" };
+export interface Participant {
+  keyHash: string;
+  profile: Profile;
+  /** この人がブロックした、またはこの人をブロックした相手の keyHash */
+  blocked: string[];
+}
+
+export type Outcome = { partner: Participant } | { error: "no_partner" | "busy" | "cancelled" };
 
 interface Waiting {
-  profile: Profile;
+  participant: Participant;
   done: (outcome: Outcome) => void;
 }
 
@@ -26,18 +33,18 @@ export class Room extends DurableObject<Env> {
   private waiting = new Map<string, Waiting>();
   private timer: number | null = null;
 
-  join(profile: Profile): Promise<Outcome> {
+  join(participant: Participant): Promise<Outcome> {
     return new Promise((done) => {
-      this.leave(profile.id);
-      this.waiting.set(profile.id, { profile, done });
+      this.leave(participant.keyHash);
+      this.waiting.set(participant.keyHash, { participant, done });
       if (this.waiting.size === 1) this.schedule(WAIT_MS);
       if (this.waiting.size === 2) this.schedule(SETTLE_MS);
     });
   }
 
-  leave(id: string): void {
-    this.waiting.get(id)?.done({ error: "cancelled" });
-    this.waiting.delete(id);
+  leave(keyHash: string): void {
+    this.waiting.get(keyHash)?.done({ error: "cancelled" });
+    this.waiting.delete(keyHash);
     if (this.waiting.size === 0) clearTimeout(this.timer);
   }
 
@@ -50,12 +57,13 @@ export class Room extends DurableObject<Env> {
     const entries = [...this.waiting.values()];
     this.waiting.clear();
     const [a, b] = entries;
-    if (entries.length === 2 && a && b) {
-      a.done({ partner: b.profile });
-      b.done({ partner: a.profile });
+    if (entries.length === 2 && a && b && !a.participant.blocked.includes(b.participant.keyHash)) {
+      a.done({ partner: b.participant });
+      b.done({ partner: a.participant });
       return;
     }
-    // 3人以上だと誰と誰の交換か決められないので、全員やり直し
+    // 3人以上だと誰と誰の交換か決められないので、全員やり直し。
+    // ブロックしている相手同士は、相手がいないのと同じ扱いにする
     const error = entries.length > 2 ? "busy" : "no_partner";
     for (const entry of entries) entry.done({ error });
   }
