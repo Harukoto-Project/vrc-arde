@@ -1,6 +1,3 @@
-//! 画面の文言。言語を増やすときは Strings を1つ足す(訳し忘れはコンパイルエラーになる)。
-//! `{}` は呼び出し側で置き換える。
-
 use cpui::{FontSpec, Locale};
 
 use crate::api::Error;
@@ -27,7 +24,6 @@ impl Lang {
         }
     }
 
-    /// 言語の名前は、その言語で表示する
     pub fn name(self) -> &'static str {
         match self {
             Lang::Ja => "日本語",
@@ -50,19 +46,16 @@ impl Lang {
         }
     }
 
-    /// 設定がなければ、OSの言語に合わせる
     pub fn resolve(saved: &str) -> Lang {
         Lang::from_tag(saved)
             .or_else(|| cpui::preferred_languages().iter().find_map(|tag| Lang::from_tag(tag)))
             .unwrap_or(Lang::En)
     }
 
-    /// ダイアログの「キャンセル」など、UIライブラリ側の文言
     pub fn locale(self) -> Locale {
         Locale::for_language(self.tag()).unwrap_or_default()
     }
 
-    /// Windows標準のUIフォント。前から順に、文字があるものを使う
     pub fn fonts(self) -> Vec<FontSpec> {
         let local: &[&str] = match self {
             Lang::Ja => &["Yu Gothic UI", "Meiryo"],
@@ -175,11 +168,15 @@ pub struct Strings {
     pub photo_unreadable: &'static str,
     pub photo_limit: &'static str,
     pub photo_failed: &'static str,
+    pub photo_adjust: &'static str,
+    pub photo_reset: &'static str,
+    pub photo_change: &'static str,
+    pub zoom: &'static str,
+    pub done: &'static str,
+    pub card_add: &'static str,
+    pub field_photo: &'static str,
+    pub err_name: &'static str,
     pub palette: &'static str,
-    pub palette_cyan: &'static str,
-    pub palette_coral: &'static str,
-    pub palette_mint: &'static str,
-    pub palette_lilac: &'static str,
     pub mode: &'static str,
     pub mode_light: &'static str,
     pub mode_dark: &'static str,
@@ -371,18 +368,22 @@ static JA: Strings = Strings {
     photo_unreadable: "画像を読み込めません",
     photo_limit: "画像が大きすぎます",
     photo_failed: "名刺は保存しましたが、写真を送れませんでした。もう一度保存してください: {}",
+    photo_adjust: "写真の位置を調整",
+    photo_reset: "位置を戻す",
+    photo_change: "写真を変更",
+    zoom: "拡大率",
+    done: "完了",
+    card_add: "{}を追加",
+    field_photo: "写真",
+    err_name: "名前を入力してください",
     palette: "配色",
-    palette_cyan: "シアン",
-    palette_coral: "コーラル",
-    palette_mint: "ミント",
-    palette_lilac: "ライラック",
     mode: "明るさ",
     mode_light: "ライト",
     mode_dark: "ダーク",
     side: "写真の位置",
     side_left: "写真を左",
     side_right: "写真を右",
-    open_card: "名刺を拡大",
+    open_card: "拡大表示",
     close: "閉じる",
     save_image: "画像を保存",
     image_saved: "画像を保存しました",
@@ -537,18 +538,22 @@ static EN: Strings = Strings {
     photo_unreadable: "Can't read this image",
     photo_limit: "The image is too large",
     photo_failed: "Card saved, but the photo wasn't sent. Save again: {}",
+    photo_adjust: "Adjust photo",
+    photo_reset: "Reset position",
+    photo_change: "Change photo",
+    zoom: "Zoom",
+    done: "Done",
+    card_add: "Add {}",
+    field_photo: "photo",
+    err_name: "Enter a name",
     palette: "Palette",
-    palette_cyan: "Cyan",
-    palette_coral: "Coral",
-    palette_mint: "Mint",
-    palette_lilac: "Lilac",
     mode: "Brightness",
     mode_light: "Light",
     mode_dark: "Dark",
     side: "Photo side",
     side_left: "Photo left",
     side_right: "Photo right",
-    open_card: "Enlarge card",
+    open_card: "Enlarge",
     close: "Close",
     save_image: "Save image",
     image_saved: "Image saved",
@@ -703,18 +708,22 @@ static KO: Strings = Strings {
     photo_unreadable: "이미지를 읽을 수 없습니다",
     photo_limit: "이미지가 너무 큽니다",
     photo_failed: "명함은 저장했지만 사진을 보내지 못했습니다. 다시 저장해 주세요: {}",
+    photo_adjust: "사진 위치 조정",
+    photo_reset: "위치 초기화",
+    photo_change: "사진 변경",
+    zoom: "확대",
+    done: "완료",
+    card_add: "{} 추가",
+    field_photo: "사진",
+    err_name: "이름을 입력하세요",
     palette: "색상",
-    palette_cyan: "시안",
-    palette_coral: "코랄",
-    palette_mint: "민트",
-    palette_lilac: "라일락",
     mode: "밝기",
     mode_light: "라이트",
     mode_dark: "다크",
     side: "사진 위치",
     side_left: "사진 왼쪽",
     side_right: "사진 오른쪽",
-    open_card: "명함 확대",
+    open_card: "확대 보기",
     close: "닫기",
     save_image: "이미지 저장",
     image_saved: "이미지를 저장했습니다",
@@ -869,18 +878,22 @@ static ZH_HANT: Strings = Strings {
     photo_unreadable: "無法讀取此圖片",
     photo_limit: "圖片過大",
     photo_failed: "名片已儲存,但照片傳送失敗。請再儲存一次:{}",
+    photo_adjust: "調整照片位置",
+    photo_reset: "重設位置",
+    photo_change: "更換照片",
+    zoom: "縮放",
+    done: "完成",
+    card_add: "新增{}",
+    field_photo: "照片",
+    err_name: "請輸入名稱",
     palette: "配色",
-    palette_cyan: "青色",
-    palette_coral: "珊瑚",
-    palette_mint: "薄荷",
-    palette_lilac: "丁香",
     mode: "明暗",
     mode_light: "淺色",
     mode_dark: "深色",
     side: "照片位置",
     side_left: "照片在左",
     side_right: "照片在右",
-    open_card: "放大名片",
+    open_card: "放大檢視",
     close: "關閉",
     save_image: "儲存圖片",
     image_saved: "圖片已儲存",
@@ -1035,18 +1048,22 @@ static ZH_HANS: Strings = Strings {
     photo_unreadable: "无法读取此图片",
     photo_limit: "图片过大",
     photo_failed: "名片已保存,但照片发送失败。请再保存一次:{}",
+    photo_adjust: "调整照片位置",
+    photo_reset: "重置位置",
+    photo_change: "更换照片",
+    zoom: "缩放",
+    done: "完成",
+    card_add: "添加{}",
+    field_photo: "照片",
+    err_name: "请输入名称",
     palette: "配色",
-    palette_cyan: "青色",
-    palette_coral: "珊瑚",
-    palette_mint: "薄荷",
-    palette_lilac: "丁香",
     mode: "明暗",
     mode_light: "浅色",
     mode_dark: "深色",
     side: "照片位置",
     side_left: "照片在左",
     side_right: "照片在右",
-    open_card: "放大名片",
+    open_card: "放大查看",
     close: "关闭",
     save_image: "保存图片",
     image_saved: "图片已保存",

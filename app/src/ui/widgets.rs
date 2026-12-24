@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-use cpui::{Color, IconName, Ui};
+use cpui::{Color, IconName, Response, Ui};
 
 /// 本文の左右の余白
 pub const GUTTER: f32 = 32.0;
@@ -19,10 +19,11 @@ pub fn header(ui: &mut Ui<'_>, title: &str, actions: impl FnOnce(&mut Ui<'_>)) {
 }
 
 /// 見出しの下のスクロール領域
-pub fn body(ui: &mut Ui<'_>, content: impl FnOnce(&mut Ui<'_>)) {
-    ui.scroll().fill().children(|ui| {
+pub fn body(ui: &mut Ui<'_>, content: impl FnOnce(&mut Ui<'_>)) -> Response {
+    let (_, area) = ui.scroll().fill().children_with_response(|ui| {
         ui.column().w_fill().px(GUTTER).pb(GUTTER).gap(4).children(content);
     });
+    area
 }
 
 pub fn section(ui: &mut Ui<'_>, title: &str) {

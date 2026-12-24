@@ -1,5 +1,3 @@
-//! 設定と鍵。鍵を失うと名刺を更新できなくなるので、読めないファイルは上書きしない。
-
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
@@ -35,13 +33,22 @@ pub struct Hours {
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Debug)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "lowercase", from = "String")]
 pub enum Palette {
+    Sakura,
     #[default]
-    Cyan,
-    Coral,
-    Mint,
-    Lilac,
+    Aurora,
+    Midnight,
+}
+
+impl From<String> for Palette {
+    fn from(name: String) -> Self {
+        match name.as_str() {
+            "sakura" | "coral" => Palette::Sakura,
+            "midnight" | "lilac" => Palette::Midnight,
+            _ => Palette::Aurora,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Debug)]
@@ -65,9 +72,7 @@ pub enum Side {
 pub struct Config {
     pub key: String,
     pub card: Card,
-    /// 画面の言語("ja" など)。空ならOSの言語に合わせる
     pub language: String,
-    /// 自分の左手を相手の手とみなす(1人で試すとき用)
     pub solo: bool,
     pub desktop_notice: bool,
     pub vr_notice: bool,
@@ -138,14 +143,45 @@ mod tests {
         assert_eq!(config.card.name, "n");
         assert_eq!(config.card.vrchat, "");
         assert_eq!(config.card.weekday, None);
-        assert_eq!((config.card.palette, config.card.mode, config.card.side), (Palette::Cyan, Mode::Light, Side::Left));
+        assert_eq!((config.card.palette, config.card.mode, config.card.side), (Palette::Aurora, Mode::Light, Side::Left));
+    }
+
+    #[test]
+    fn 古い配色と知らない配色は読み替える() {
+        let read = |name: &str| serde_json::from_value::<Card>(json!({ "name": "n", "palette": name })).unwrap().palette;
+        for (name, palette) in [
+            ("cyan", Palette::Aurora),
+            ("mint", Palette::Aurora),
+            ("coral", Palette::Sakura),
+            ("lilac", Palette::Midnight),
+            ("red", Palette::Aurora),
+            ("", Palette::Aurora),
+        ] {
+            assert_eq!(read(name), palette, "{name}");
+        }
+    }
+
+    #[test]
+    fn 配色の名前はapiと同じ() {
+        let api = include_str!("../../api/src/card.ts");
+        let names = [Palette::Sakura, Palette::Aurora, Palette::Midnight].map(|palette| {
+            let name = serde_json::to_value(palette).unwrap().as_str().unwrap().to_owned();
+            assert_eq!(serde_json::from_value::<Palette>(json!(name)).unwrap(), palette);
+            name
+        });
+        let listed = format!("palette: [\"{}\", \"{}\", \"{}\"]", names[1], names[0], names[2]);
+        assert!(api.contains(&listed), "{listed}");
+        for old in ["cyan", "mint", "coral", "lilac"] {
+            let renamed = serde_json::to_value(Palette::from(old.to_owned())).unwrap();
+            assert!(api.contains(&format!("{old}: {renamed}")), "{old}");
+        }
     }
 
     #[test]
     fn 名刺はapiの形でやり取りする() {
         let card = Card {
             weekday: Some(Hours { start: 22, end: 2 }),
-            palette: Palette::Lilac,
+            palette: Palette::Midnight,
             mode: Mode::Dark,
             side: Side::Right,
             ..Card::default()
@@ -153,7 +189,7 @@ mod tests {
         let value = serde_json::to_value(&card).unwrap();
         assert_eq!(value["weekday"], json!({ "start": 22, "end": 2 }));
         assert_eq!(value["holiday"], json!(null));
-        assert_eq!([&value["palette"], &value["mode"], &value["side"]], ["lilac", "dark", "right"]);
+        assert_eq!([&value["palette"], &value["mode"], &value["side"]], ["midnight", "dark", "right"]);
         let mut keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort_unstable();
         let mut expected = [

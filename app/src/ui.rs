@@ -1,7 +1,5 @@
-//! 画面とトレイ。通信は別スレッドで行い、結果を Message で受け取る。
-//! 各ページは ui/ の下にある。
-
 mod book;
+mod editor;
 mod home;
 mod preview;
 mod profile;
@@ -31,10 +29,11 @@ use crate::exchange::Phase;
 use crate::export;
 use crate::i18n::{Lang, Strings};
 use crate::notice::{self, Kind, Notice};
-use crate::photo::{self, Photo, PhotoError};
+use crate::photo::{self, PhotoError, Shot};
 use crate::theme::{self, icon, theme};
 use crate::vr;
 use book::Sort;
+use editor::Editor;
 use preview::{SAVE_DIALOG, Subject};
 
 const APP_ID: &str = "dev.harukoto.arde";
@@ -57,20 +56,20 @@ enum Message {
     CardDeleted(Result<(), Error>),
     OwnPhoto(u64, Option<Bitmap>),
     ReceivedPhoto(i64, String, Option<Bitmap>),
-    Picked(u64, Result<Photo, PhotoError>),
+    Picked(u64, Result<Bitmap, PhotoError>),
     Exported(Result<(), String>),
 }
 
 #[derive(Clone)]
 enum PhotoChange {
-    Set(Photo),
+    Set(Shot),
     Remove,
 }
 
 impl PhotoChange {
     fn same(&self, other: &PhotoChange) -> bool {
         match (self, other) {
-            (PhotoChange::Set(a), PhotoChange::Set(b)) => Arc::ptr_eq(&a.jpeg, &b.jpeg),
+            (PhotoChange::Set(a), PhotoChange::Set(b)) => a.matches(b),
             (PhotoChange::Remove, PhotoChange::Remove) => true,
             _ => false,
         }
@@ -78,7 +77,10 @@ impl PhotoChange {
 
     fn send(&self, api: &Api) -> Result<(), Error> {
         match self {
-            PhotoChange::Set(photo) => api.put_photo(&photo.jpeg),
+            PhotoChange::Set(shot) => {
+                let jpeg = photo::encode(shot).map_err(|_| Error::Api("too_large".into()))?;
+                api.put_photo(&jpeg)
+            }
             PhotoChange::Remove => api.delete_photo(),
         }
     }
@@ -89,7 +91,6 @@ struct ReceivedPhoto {
     bitmap: Option<Bitmap>,
 }
 
-/// 出来事は文章ではなく中身を残し、表示するときの言語で文章にする
 enum Activity {
     Matched(String),
     Failed(Error),
@@ -116,7 +117,6 @@ impl Activity {
     }
 }
 
-/// 次の描画で出すお知らせ
 enum Toast {
     Success(String),
     Error(String),
@@ -138,7 +138,6 @@ pub struct Arde {
     holding_since: Option<Instant>,
     avatar: bool,
     port_error: Option<(u16, String)>,
-    /// 最後の通信でサーバーに届いたか。Err は接続できなかった理由
     server: Option<Result<(), String>>,
     activity: Vec<(String, Activity)>,
     notice: Option<Notice>,
@@ -158,13 +157,14 @@ pub struct Arde {
     form_error: Option<Error>,
 
     renderer: card::Renderer,
-    photo: Option<Bitmap>,
+    photo: Option<Shot>,
     photo_change: Option<PhotoChange>,
     photo_epoch: u64,
     picks: u64,
     picking: bool,
     received: HashMap<i64, ReceivedPhoto>,
 
+    editor: Editor,
     popout: Option<Subject>,
     popout_focus: bool,
     return_focus: Option<Subject>,
@@ -175,7 +175,6 @@ fn toast_window() -> Window {
     Window::named("notice")
 }
 
-/// 言語ごとのフォントは FontKind::Custom として全部読み込んでおき、切り替えは描画側で行う
 fn fonts(lang: Lang) -> FontSet {
     let mut fonts = FontSet::default();
     fonts.ui = lang.fonts();
@@ -246,6 +245,7 @@ impl Arde {
             picks: 0,
             picking: false,
             received: HashMap::new(),
+            editor: Editor::default(),
             popout: None,
             popout_focus: false,
             return_focus: None,
@@ -285,7 +285,6 @@ impl Arde {
         self.activity.truncate(6);
     }
 
-    /// 通信を別スレッドで行い、結果を受け取る
     fn spawn(&self, task: impl FnOnce(Api) -> Message + Send + 'static) {
         let Some((sender, _, waker)) = &self.started else { return };
         let (sender, waker) = (sender.clone(), waker.clone());
@@ -296,15 +295,14 @@ impl Arde {
         });
     }
 
-    /// 名刺帳とブロックの一覧を読み直す。削除などは first で先に行う
     fn reload(&mut self, first: impl FnOnce(&Api) -> Result<(), Error> + Send + 'static) {
         self.loading = true;
         self.spawn(move |api| Message::Cards(first(&api).and_then(|()| Ok((api.encounters()?, api.blocks()?)))));
     }
 
-    fn draft_photo(&self) -> Option<&Bitmap> {
+    fn draft_photo(&self) -> Option<&Shot> {
         match &self.photo_change {
-            Some(PhotoChange::Set(photo)) => Some(&photo.bitmap),
+            Some(PhotoChange::Set(shot)) => Some(shot),
             Some(PhotoChange::Remove) => None,
             None => self.photo.as_ref(),
         }
@@ -341,7 +339,7 @@ impl Arde {
     fn remove_photo(&mut self) {
         self.picks += 1;
         self.picking = false;
-        self.photo_change = self.photo.is_some().then_some(PhotoChange::Remove);
+        self.photo_change = (self.photo.is_some() || self.saving).then_some(PhotoChange::Remove);
     }
 
     fn discard_photo_change(&mut self) {
@@ -371,9 +369,17 @@ impl Arde {
             self.photo_change = None;
         }
         self.photo = match change {
-            PhotoChange::Set(photo) => Some(photo.bitmap),
+            PhotoChange::Set(shot) => Some(shot),
             PhotoChange::Remove => None,
         };
+        let settled = match (&self.photo_change, &self.photo) {
+            (Some(PhotoChange::Set(pending)), Some(saved)) => pending.matches(saved),
+            (Some(PhotoChange::Remove), None) => true,
+            _ => false,
+        };
+        if settled {
+            self.photo_change = None;
+        }
     }
 
     fn notify(&mut self, notice: Option<Notice>) {
@@ -447,6 +453,7 @@ impl Arde {
                     Ok(()) => {
                         self.update_config(|config| config.card = Card::default());
                         self.form = Card::default();
+                        self.editor = Editor::default();
                         self.cards.clear();
                         self.received.clear();
                         self.discard_photo_change();
@@ -459,7 +466,7 @@ impl Arde {
             }
             Message::OwnPhoto(epoch, bitmap) => {
                 if epoch == self.photo_epoch {
-                    self.photo = bitmap;
+                    self.photo = bitmap.map(Shot::new);
                 }
             }
             Message::ReceivedPhoto(id, key, bitmap) => {
@@ -473,7 +480,7 @@ impl Arde {
                 }
                 self.picking = false;
                 match result {
-                    Ok(photo) => self.photo_change = Some(PhotoChange::Set(photo)),
+                    Ok(source) => self.photo_change = Some(PhotoChange::Set(Shot::new(source))),
                     Err(PhotoError::Unreadable) => self.toasts.push(Toast::Error(s.photo_unreadable.to_owned())),
                     Err(PhotoError::TooLarge) => self.toasts.push(Toast::Error(s.photo_limit.to_owned())),
                 }
@@ -556,7 +563,6 @@ impl Arde {
             tray.set_menu(&tray_menu(self.lang.strings()));
             self.tray = Some(tray);
         }
-        // 件数の表示と、サーバーに届くかの確認を兼ねる
         self.reload(|_| Ok(()));
         if !self.config().card.id.is_empty() {
             self.fetch_own_photo();
@@ -590,7 +596,6 @@ impl Arde {
         }
     }
 
-    /// サイドバー先頭の自分の欄。押すとプロフィールを開く
     fn account(&mut self, ui: &mut Ui<'_>) {
         let s = self.lang.strings();
         let t = ui.theme();
@@ -617,7 +622,6 @@ impl Arde {
         let highlight = theme::selected(&t);
         let fill = if selected { highlight } else { highlight.alpha(0.0) };
         ui.row().w_fill().items_center().bg(fill).rounded(4).children(|ui| {
-            // 選択中の印(設定アプリと同じ左の短い線)
             let ink = theme::accent_ink(&t);
             let mark = if selected { ink } else { ink.alpha(0.0) };
             ui.column().w(3).h(16).rounded(2).bg(mark).children(|_| {});
@@ -632,7 +636,11 @@ impl Arde {
 
     fn file_dialogs(&mut self, ui: &mut Ui<'_>) {
         let s = self.lang.strings();
-        match ui.file_dialog_outcome(PHOTO_DIALOG) {
+        let photo = ui.file_dialog_outcome(PHOTO_DIALOG);
+        if photo.is_some() {
+            self.editor.choosing = false;
+        }
+        match photo {
             Some(FileDialogOutcome::Chosen([path, ..])) => {
                 let path = path.clone();
                 self.pick_photo(path);
@@ -675,6 +683,9 @@ impl Arde {
                 }
             }
         }
+        if self.page != Page::Profile {
+            self.editor = Editor::default();
+        }
         let covered = self.popout.is_some();
         ui.row().fill().font(font_kind(self.lang)).disabled(covered).children(|ui| {
             self.sidebar(ui);
@@ -696,7 +707,6 @@ impl Arde {
             ui.close_window();
             return;
         };
-        // 主画面の右上に出す
         if let Some(area) = ui.monitors().iter().find(|monitor| monitor.primary).map(|monitor| monitor.work_area) {
             let target = (area.x + area.w - notice::WIDTH - 16.0, area.y + 16.0);
             if ui.window_position() != Some(target) {
@@ -753,7 +763,6 @@ impl App for Arde {
                 _ => app.open_window(Window::MAIN, main_window(self.lang)),
             }
         }
-        // トレイが使えないときは、ウィンドウを閉じたら終了する
         if self.tray.is_none() && !app.windows().contains(&Window::MAIN) {
             self.quit(app);
         }
