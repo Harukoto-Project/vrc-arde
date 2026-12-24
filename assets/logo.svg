@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="backCard" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#CBE7F6"/>
+      <stop offset="100%" stop-color="#9AC9E8"/>
+    </linearGradient>
+    <linearGradient id="accentBar" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="line1" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="line2" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#14B8A6"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#0F172A" flood-opacity="0.16"/>
+    </filter>
+    <clipPath id="frontClip">
+      <rect x="0" y="0" width="320" height="208" rx="30" ry="30"/>
+    </clipPath>
+  </defs>
+
+  <!-- Back card (tilted counter-clockwise) -->
+  <g transform="translate(68, 126) rotate(-14)" filter="url(#cardShadow)">
+    <rect x="0" y="0" width="308" height="200" rx="28" ry="28" fill="url(#backCard)"/>
+  </g>
+
+  <!-- Front card (tilted clockwise) -->
+  <g transform="translate(152, 166) rotate(16)" filter="url(#cardShadow)">
+    <rect x="0" y="0" width="320" height="208" rx="30" ry="30" fill="#0F1D3A"/>
+    <g clip-path="url(#frontClip)">
+      <!-- Diagonal cyan-to-mint capsule accent entering from top-right -->
+      <rect x="130" y="6" width="230" height="52" rx="26" ry="26" transform="rotate(-38 230 32)" fill="url(#accentBar)"/>
+    </g>
+    <!-- Two clean horizontal profile lines -->
+    <rect x="52" y="128" width="136" height="15" rx="7.5" fill="url(#line1)"/>
+    <rect x="52" y="156" width="114" height="15" rx="7.5" fill="url(#line2)"/>
+  </g>
+</svg>

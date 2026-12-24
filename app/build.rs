@@ -15,4 +15,12 @@ fn main() {
         assert!(!release || name != "ARDE_API_URL" || value.starts_with("https://"), "{name} は https:// で指定してください");
         println!("cargo:rustc-env={name}={value}");
     }
+
+    println!("cargo:rerun-if-changed=../assets/icon.ico");
+    if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows")
+        && let Err(error) = winresource::WindowsResource::new().set_icon("../assets/icon.ico").compile()
+    {
+        assert!(!release, "実行ファイルにアイコンを埋め込めません: {error}");
+        println!("cargo:warning=実行ファイルにアイコンを埋め込めません: {error}");
+    }
 }

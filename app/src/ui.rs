@@ -575,6 +575,10 @@ impl Arde {
         let s = self.lang.strings();
         let before = self.page;
         ui.column().w(SIDEBAR).h_fill().px(8).py(12).gap(4).children(|ui| {
+            ui.row().w_fill().px(8).pb(8).gap(8).items_center().children(|ui| {
+                ui.image(&icon()).w(28).h(28);
+                ui.text("ARDE").font_semibold();
+            });
             self.account(ui);
             self.nav(ui, Page::Home, s.nav_home, IconName::Home);
             self.nav(ui, Page::Profile, s.nav_profile, IconName::User);
