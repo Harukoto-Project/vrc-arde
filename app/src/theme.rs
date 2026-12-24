@@ -1,20 +1,33 @@
+use std::sync::LazyLock;
+
 use cpui::{Bitmap, Color, Theme};
+use image::imageops::{self, FilterType};
+use image::{ImageBuffer, Rgba};
 
 const NAVY: u32 = 0x0f172a;
 const CYAN: u32 = 0x06b6d4;
 const DEEP_CYAN: u32 = 0x0e7490;
+const ICON_SIZE: u32 = 64;
 
 pub fn icon() -> Bitmap {
-    let mut pixels = Vec::with_capacity(32 * 32 * 4);
-    for y in 0..32i32 {
-        for x in 0..32i32 {
-            let (dx, dy) = (x * 2 - 31, y * 2 - 31);
-            let corner = (dx.abs() - 17).max(0).pow(2) + (dy.abs() - 17).max(0).pow(2) <= 14 * 14;
-            let dot = dx * dx + dy * dy <= 13 * 13;
-            pixels.extend(if dot { [6, 182, 212, 255] } else if corner { [15, 23, 42, 255] } else { [0; 4] });
-        }
-    }
-    Bitmap::from_rgba(32, 32, pixels).expect("32×32")
+    static ICON: LazyLock<Bitmap> = LazyLock::new(|| {
+        let logo = Bitmap::from_png(include_bytes!("../../assets/logo-256.png")).expect("logo-256.png");
+        let (width, height) = logo.size();
+        let pixels = logo.rgba().to_vec();
+        let view = ImageBuffer::<Rgba<u8>, _>::from_raw(width, height, pixels.clone()).expect("Bitmap は 幅×高さ×4");
+        let opaque = |x: u32, y: u32| pixels[((y * width + x) * 4 + 3) as usize] > 0;
+        let xs = || (0..width).filter(|&x| (0..height).any(|y| opaque(x, y)));
+        let ys = || (0..height).filter(|&y| (0..width).any(|x| opaque(x, y)));
+        let (left, right) = (xs().min().unwrap_or(0), xs().max().map_or(width, |x| x + 1));
+        let (top, bottom) = (ys().min().unwrap_or(0), ys().max().map_or(height, |y| y + 1));
+        let side = (right - left).max(bottom - top);
+        let cropped = imageops::crop_imm(&view, left, top, right - left, bottom - top).to_image();
+        let mut square = ImageBuffer::from_pixel(side, side, Rgba([0, 0, 0, 0]));
+        imageops::overlay(&mut square, &cropped, i64::from(side - (right - left)) / 2, i64::from(side - (bottom - top)) / 2);
+        let small = imageops::resize(&square, ICON_SIZE, ICON_SIZE, FilterType::CatmullRom);
+        Bitmap::from_rgba(ICON_SIZE, ICON_SIZE, small.into_raw()).expect("64×64")
+    });
+    ICON.clone()
 }
 
 pub fn selected(theme: &Theme) -> Color {
