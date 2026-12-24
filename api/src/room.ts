@@ -1,13 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
+import type { Card } from "./card";
 
 const WAIT_MS = 10_000; // 相手を待つ時間
 const SETTLE_MS = 1_500; // 2人そろってから、3人目がいないか確かめる時間
 
-export interface Profile {
+export interface Profile extends Card {
   id: string;
-  name: string;
-  message: string;
-  links: string[];
   vrcName: string;
 }
 

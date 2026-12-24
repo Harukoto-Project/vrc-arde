@@ -1,17 +1,20 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { isText, parseCard, readCard } from "./card";
+import { compress, ImageError } from "./photo";
 import type { Outcome, Profile } from "./room";
+import { importKey, open, seal } from "./seal";
+import { createStore, type StorageEnv } from "./storage";
+import { sweep } from "./sweep";
 
 export { Room } from "./room";
 
 type App = {
   // APP_KEY はアプリの署名鍵(ビルド時の ARDE_APP_KEY と同じ値)。
   // INVITE_CODE を設定すると、新しい名刺の登録に招待コードが必要になる
-  Bindings: Env & { APP_KEY?: string; INVITE_CODE?: string; REGISTRATIONS_PER_DAY?: string };
+  Bindings: Env & StorageEnv & { APP_KEY?: string; INVITE_CODE?: string; REGISTRATIONS_PER_DAY?: string; PHOTO_ENCRYPTION_KEY?: string };
   Variables: { keyHash: string };
 };
-
-type Card = Omit<Profile, "id" | "vrcName">;
 
 const ERROR_STATUS = { no_partner: 408, busy: 409, cancelled: 409 } as const;
 
@@ -33,7 +36,16 @@ app.use("/v1/*", async (c, next) => {
   await next();
 });
 
-app.use("/v1/*", bodyLimit({ maxSize: 16 * 1024, onError: (c) => c.json({ error: "too_large" }, 413) }));
+const limitBody = (maxSize: number) => bodyLimit({ maxSize, onError: (c) => c.json({ error: "too_large" }, 413) });
+const smallBody = limitBody(16 * 1024);
+const photoBody = limitBody(3 * 1024 * 1024);
+
+app.use("/v1/*", async (c, next) => {
+  if (c.req.method !== "PUT" || c.req.path !== "/v1/card/photo") return smallBody(c, next);
+  const { success } = await c.env.PHOTO_LIMITER.limit({ key: network(c.req.header("cf-connecting-ip")) });
+  if (!success) return c.json({ error: "rate_limited" }, 429);
+  return photoBody(c, next);
+});
 
 // 公式アプリが署名した呼び出しだけを受け付ける(app/src/api.rs の sign と同じ組み立て方)
 app.use("/v1/*", async (c, next) => {
@@ -53,8 +65,8 @@ app.use("/v1/*", async (c, next) => {
 });
 
 app.get("/v1/card", async (c) => {
-  const card = await ownCard(c.env.DB, c.get("keyHash"));
-  return card ? c.json(card) : c.json({ error: "no_card" }, 404);
+  const own = await ownCard(c.env.DB, c.get("keyHash"));
+  return own ? c.json({ ...own.card, photo: own.photo }) : c.json({ error: "no_card" }, 404);
 });
 
 app.put("/v1/card", async (c) => {
@@ -112,8 +124,54 @@ app.delete("/v1/card", async (c) => {
     db.prepare("DELETE FROM encounters WHERE owner = ?1 OR partner = ?1").bind(keyHash),
     db.prepare("DELETE FROM blocks WHERE owner = ?1 OR blocked = ?1").bind(keyHash),
   ]);
+  c.executionCtx.waitUntil(sweep(c.env));
   return c.body(null, 204);
 });
+
+app.put("/v1/card/photo", async (c) => {
+  if (c.req.header("content-type") !== "image/jpeg") return c.json({ error: "unsupported_image" }, 415);
+  const keyHash = c.get("keyHash");
+  const db = c.env.DB;
+  if (!(await ownCard(db, keyHash))) return c.json({ error: "no_card" }, 404);
+  const storage = await photoStorage(c.env);
+  if (!storage) return c.json({ error: "photo_unavailable" }, 503);
+
+  let webp: ArrayBuffer;
+  try {
+    webp = await compress(await c.req.arrayBuffer());
+  } catch (error) {
+    if (!(error instanceof ImageError)) throw error;
+    return c.json({ error: error.code }, error.code === "unsupported_image" ? 415 : 422);
+  }
+
+  const id = hex(crypto.getRandomValues(new Uint8Array(16)).buffer);
+  await db.prepare("INSERT INTO photos (id, owner) VALUES (?, ?)").bind(id, keyHash).run();
+  try {
+    await storage.store.put(id, await seal(storage.key, id, webp));
+  } catch {
+    return c.json({ error: "photo_unavailable" }, 503);
+  }
+  const [updated] = await db.batch([
+    db.prepare("UPDATE cards SET photo = ? WHERE key_hash = ?").bind(id, keyHash),
+    db.prepare("UPDATE photos SET ready = 1 WHERE id = ?").bind(id),
+  ]);
+  c.executionCtx.waitUntil(sweep(c.env));
+  return updated?.meta.changes ? c.json({ photo: id }) : c.json({ error: "no_card" }, 404);
+});
+
+app.delete("/v1/card/photo", async (c) => {
+  await c.env.DB.prepare("UPDATE cards SET photo = NULL WHERE key_hash = ?").bind(c.get("keyHash")).run();
+  c.executionCtx.waitUntil(sweep(c.env));
+  return c.body(null, 204);
+});
+
+app.get("/v1/card/photo", (c) =>
+  sendPhoto(c, c.env.DB.prepare("SELECT photo FROM cards WHERE key_hash = ?").bind(c.get("keyHash"))),
+);
+
+app.get("/v1/encounters/:id/photo", (c) =>
+  sendPhoto(c, c.env.DB.prepare("SELECT photo FROM encounters WHERE id = ? AND owner = ?").bind(Number(c.req.param("id")), c.get("keyHash"))),
+);
 
 // 同じインスタンスの相手が現れるまで待って、相手の名刺を返す
 app.post("/v1/exchange", async (c) => {
@@ -123,8 +181,8 @@ app.post("/v1/exchange", async (c) => {
   if (!room || !isText(vrcName, 64)) return c.json({ error: "invalid_request" }, 400);
 
   const keyHash = c.get("keyHash");
-  const card = await ownCard(c.env.DB, keyHash);
-  if (!card) return c.json({ error: "no_card" }, 404);
+  const own = await ownCard(c.env.DB, keyHash);
+  if (!own) return c.json({ error: "no_card" }, 404);
 
   const { results } = await c.env.DB.prepare(
     "SELECT blocked AS other FROM blocks WHERE owner = ?1 UNION SELECT owner FROM blocks WHERE blocked = ?1",
@@ -134,16 +192,19 @@ app.post("/v1/exchange", async (c) => {
 
   const outcome: Outcome = await c.env.ROOMS.getByName(room).join({
     keyHash,
-    profile: { ...card, vrcName },
+    profile: { ...own.card, vrcName },
     blocked: results.map((row) => row.other),
   });
   if ("error" in outcome) return c.json(outcome, ERROR_STATUS[outcome.error]);
 
   const { partner } = outcome;
-  await c.env.DB.prepare("INSERT INTO encounters (owner, partner, data) VALUES (?, ?, ?)")
+  const row = await c.env.DB.prepare(
+    `INSERT INTO encounters (owner, partner, data, photo) VALUES (?1, ?2, ?3, (SELECT photo FROM cards WHERE key_hash = ?2))
+     RETURNING photo`,
+  )
     .bind(keyHash, partner.keyHash, JSON.stringify(partner.profile))
-    .run();
-  return c.json({ partner: partner.profile });
+    .first<{ photo: string | null }>();
+  return c.json({ partner: { ...partner.profile, photo: row?.photo ?? null } });
 });
 
 app.delete("/v1/exchange", async (c) => {
@@ -155,12 +216,12 @@ app.delete("/v1/exchange", async (c) => {
 
 app.get("/v1/encounters", async (c) => {
   const { results } = await c.env.DB.prepare(
-    "SELECT id, data, created_at FROM encounters WHERE owner = ? ORDER BY id DESC LIMIT 500",
+    "SELECT id, data, photo, created_at FROM encounters WHERE owner = ? ORDER BY id DESC LIMIT 500",
   )
     .bind(c.get("keyHash"))
-    .all<{ id: number; data: string; created_at: string }>();
+    .all<{ id: number; data: string; photo: string | null; created_at: string }>();
   return c.json({
-    encounters: results.map((row) => ({ id: row.id, at: row.created_at, card: JSON.parse(row.data) as Profile })),
+    encounters: results.map((row) => ({ id: row.id, at: row.created_at, card: { ...readCard(row.data), photo: row.photo } })),
   });
 });
 
@@ -168,6 +229,7 @@ app.delete("/v1/encounters/:id", async (c) => {
   await c.env.DB.prepare("DELETE FROM encounters WHERE id = ? AND owner = ?")
     .bind(Number(c.req.param("id")), c.get("keyHash"))
     .run();
+  c.executionCtx.waitUntil(sweep(c.env));
   return c.body(null, 204);
 });
 
@@ -189,6 +251,7 @@ app.post("/v1/encounters/:id/block", async (c) => {
       .prepare("DELETE FROM encounters WHERE (owner = ?1 AND partner = ?2) OR (owner = ?2 AND partner = ?1)")
       .bind(keyHash, row.partner),
   ]);
+  c.executionCtx.waitUntil(sweep(c.env));
   return c.body(null, 204);
 });
 
@@ -207,8 +270,33 @@ app.delete("/v1/blocks/:id", async (c) => {
 });
 
 async function ownCard(db: D1Database, keyHash: string) {
-  const row = await db.prepare("SELECT id, data FROM cards WHERE key_hash = ?").bind(keyHash).first<{ id: string; data: string }>();
-  return row && { id: row.id, ...(JSON.parse(row.data) as Card) };
+  const row = await db
+    .prepare("SELECT id, data, photo FROM cards WHERE key_hash = ?")
+    .bind(keyHash)
+    .first<{ id: string; data: string; photo: string | null }>();
+  return row && { card: { id: row.id, ...readCard(row.data) }, photo: row.photo };
+}
+
+async function photoStorage(env: App["Bindings"]) {
+  const store = createStore(env);
+  const key = await importKey(env.PHOTO_ENCRYPTION_KEY).catch(() => null);
+  return store && key ? { store, key } : null;
+}
+
+async function sendPhoto(c: Context<App>, query: D1PreparedStatement) {
+  const storage = await photoStorage(c.env);
+  if (!storage) return c.json({ error: "photo_unavailable" }, 503);
+  const id = (await query.first<{ photo: string | null }>())?.photo;
+  if (!id) return c.json({ error: "not_found" }, 404);
+  try {
+    const sealed = await storage.store.get(id);
+    if (!sealed) return c.json({ error: "not_found" }, 404);
+    const webp = await open(storage.key, id, sealed).catch(() => console.error("photo decryption failed"));
+    if (!webp) return c.json({ error: "photo_unavailable" }, 503);
+    return c.body(webp, 200, { "Content-Type": "image/webp", "X-Content-Type-Options": "nosniff" });
+  } catch {
+    return c.json({ error: "photo_unavailable" }, 503);
+  }
 }
 
 /** room はインスタンスIDのSHA-256。サーバーはどのワールドかを知らない。 */
@@ -229,20 +317,6 @@ function network(ip = "local") {
   return groups.slice(0, 4).join(":");
 }
 
-function isText(value: unknown, max: number): value is string {
-  return typeof value === "string" && value.length <= max && !/\p{Cc}/u.test(value);
-}
-
-function parseCard(body: unknown) {
-  if (typeof body !== "object" || body === null) return null;
-  const { id, name, message = "", links = [] } = body as Record<string, unknown>;
-  if (typeof id !== "string" || !/^[a-z0-9_-]{3,32}$/.test(id)) return null;
-  if (!isText(name, 64) || name.trim() === "" || !isText(message, 200)) return null;
-  if (!Array.isArray(links) || links.length > 5) return null;
-  if (!links.every((link): link is string => isText(link, 200) && link.startsWith("https://"))) return null;
-  return { id, card: { name, message, links } satisfies Card };
-}
-
 function sha256(text: string) {
   return crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
 }
@@ -255,4 +329,7 @@ async function sameText(a: string, b: string) {
   return crypto.subtle.timingSafeEqual(await sha256(a), await sha256(b));
 }
 
-export default app;
+export default {
+  fetch: app.fetch,
+  scheduled: (_, env, ctx) => ctx.waitUntil(sweep(env)),
+} satisfies ExportedHandler<App["Bindings"]>;

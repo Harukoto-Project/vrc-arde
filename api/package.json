@@ -5,13 +5,19 @@
   "scripts": {
     "setup": "wrangler d1 migrations apply arde --local",
     "dev": "wrangler dev",
-    "check": "wrangler types && tsc --noEmit"
+    "check": "wrangler types && tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
+    "@jsquash/jpeg": "^1.6.0",
+    "@jsquash/webp": "^1.5.0",
+    "aws4fetch": "^1.0.20",
     "hono": "^5.0.5"
   },
   "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.23.0",
     "typescript": "^7.1.2",
+    "vitest": "^4.1.12",
     "wrangler": "^4.177.0"
   }
 }

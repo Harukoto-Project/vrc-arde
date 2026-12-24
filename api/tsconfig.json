@@ -7,7 +7,7 @@
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "skipLibCheck": true,
-    "types": []
+    "types": ["@cloudflare/vitest-pool-workers/types"]
   },
-  "include": ["worker-configuration.d.ts", "src"]
+  "include": ["worker-configuration.d.ts", "src", "test"]
 }
