@@ -4,16 +4,10 @@ use std::process::Command;
 
 use cpui::{Color, IconName, Ui};
 
-use crate::i18n::Strings;
-
 /// 本文の左右の余白
 pub const GUTTER: f32 = 32.0;
 /// 右側に置く入力欄の幅
 pub const CONTROL_WIDTH: f32 = 260.0;
-
-/// 名刺の大きさ(91mm × 55mm)
-const CARD_WIDTH: f32 = 364.0;
-const CARD_HEIGHT: f32 = 220.0;
 
 /// ページの見出し。右側に、そのページの主な操作を置く
 pub fn header(ui: &mut Ui<'_>, title: &str, actions: impl FnOnce(&mut Ui<'_>)) {
@@ -68,50 +62,6 @@ pub fn status(ui: &mut Ui<'_>, state: &str, color: Color) {
     ui.row().gap(8).items_center().children(|ui| {
         ui.column().w(8).h(8).rounded_full().bg(color).children(|_| {});
         ui.text(state).muted();
-    });
-}
-
-pub struct Face<'a> {
-    pub id: &'a str,
-    pub name: &'a str,
-    pub message: &'a str,
-    pub links: &'a [String],
-}
-
-impl Face<'_> {
-    pub fn name_or<'a>(&'a self, s: &'a Strings) -> &'a str {
-        if self.name.trim().is_empty() { s.name_placeholder } else { self.name }
-    }
-}
-
-/// 名刺そのもの。横幅いっぱいの枠の中央に、実物の比率で置く
-pub fn card_preview(ui: &mut Ui<'_>, s: &Strings, face: &Face<'_>) {
-    let t = ui.theme();
-    let name = face.name_or(s);
-    ui.column().w_fill().py(20).items_center().children(|ui| {
-        let card = ui.column().w(CARD_WIDTH).h(CARD_HEIGHT).p(20).gap(8).bg(t.background).border(1, t.border).rounded(8);
-        card.children(|ui| {
-            ui.row().w_fill().gap(12).items_center().children(|ui| {
-                ui.avatar(name);
-                ui.column().w_fill().gap(2).children(|ui| {
-                    ui.text(name).text_size(22.0).font_bold().truncate();
-                    if !face.id.is_empty() {
-                        ui.text(format_args!("@{}", face.id)).muted().truncate();
-                    }
-                });
-            });
-            if !face.message.is_empty() {
-                ui.text(face.message).line_clamp(2);
-            }
-            ui.spacer();
-            // 名刺に収まるのは3件まで
-            for link in face.links.iter().filter(|link| !link.trim().is_empty()).take(3) {
-                ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    ui.icon(IconName::Link).size(12).text_color(t.accent);
-                    ui.text(link.trim_start_matches("https://")).text_sm().muted().truncate();
-                });
-            }
-        });
     });
 }
 

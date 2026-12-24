@@ -33,7 +33,7 @@ enum Message {
     Osc(OscMessage),
     Confirm,
     Cancel,
-    Done(u64, Result<Profile, Error>),
+    Done(u64, Box<Result<Profile, Error>>),
 }
 
 pub struct Engine {
@@ -184,6 +184,7 @@ impl<F: Fn(Event)> Runner<F> {
                 Ok(Message::Confirm) => self.exchange.confirm(&mut effects),
                 Ok(Message::Cancel) => self.exchange.reset(&mut effects),
                 Ok(Message::Done(attempt, result)) => {
+                    let result = *result;
                     if self.exchange.finished(now, attempt, result.is_ok(), &mut effects) {
                         (self.emit)(match result {
                             Ok(partner) => Event::Matched(Box::new(partner)),
@@ -224,14 +225,14 @@ impl<F: Fn(Event)> Runner<F> {
     fn request(&mut self, attempt: u64) {
         let Some((room, name)) = room(self.override_room.as_deref()) else {
             let error = Error::Api("no_instance".into());
-            let _ = self.inbox.send(Message::Done(attempt, Err(error)));
+            let _ = self.inbox.send(Message::Done(attempt, Box::new(Err(error))));
             return;
         };
         self.room = Some(room.clone());
         let api = Api::new(&self.config.lock().unwrap());
         let inbox = self.inbox.clone();
         thread::spawn(move || {
-            let _ = inbox.send(Message::Done(attempt, api.exchange(&room, &name)));
+            let _ = inbox.send(Message::Done(attempt, Box::new(api.exchange(&room, &name))));
         });
     }
 }

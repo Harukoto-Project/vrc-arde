@@ -3,10 +3,15 @@
 
 mod book;
 mod home;
+mod preview;
 mod profile;
 mod settings;
 mod widgets;
 
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -14,21 +19,27 @@ use std::thread;
 use std::time::Instant;
 
 use cpui::{
-    App, AppControl, Bitmap, Color, FontKind, FontSet, FontStack, IconName, Options, Theme, Ui, Waker, Window,
+    App, AppControl, Bitmap, FileDialogOutcome, FontKind, FontSet, FontStack, IconName, Options, Theme, Ui, Waker, Window,
 };
 use cpui_desktop::{SingleInstance, Tray, TrayEvent, TrayItem, TrayMenu};
 
 use crate::api::{Api, Block, Encounter, Error};
+use crate::card;
 use crate::config::{Card, Config};
 use crate::engine::{self, Engine};
 use crate::exchange::Phase;
+use crate::export;
 use crate::i18n::{Lang, Strings};
 use crate::notice::{self, Kind, Notice};
+use crate::photo::{self, Photo, PhotoError};
+use crate::theme::{self, icon, theme};
 use crate::vr;
 use book::Sort;
+use preview::{SAVE_DIALOG, Subject};
 
 const APP_ID: &str = "dev.harukoto.arde";
-const SIDEBAR: f32 = 260.0;
+const SIDEBAR: f32 = 220.0;
+const PHOTO_DIALOG: &str = "photo";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
@@ -42,8 +53,40 @@ enum Message {
     Engine(engine::Event),
     Vr(String),
     Cards(Result<(Vec<Encounter>, Vec<Block>), Error>),
-    Saved(Card, Result<(), Error>),
+    Saved(Box<Card>, Result<(), Error>, Option<(PhotoChange, Result<(), Error>)>),
     CardDeleted(Result<(), Error>),
+    OwnPhoto(u64, Option<Bitmap>),
+    ReceivedPhoto(i64, String, Option<Bitmap>),
+    Picked(u64, Result<Photo, PhotoError>),
+    Exported(Result<(), String>),
+}
+
+#[derive(Clone)]
+enum PhotoChange {
+    Set(Photo),
+    Remove,
+}
+
+impl PhotoChange {
+    fn same(&self, other: &PhotoChange) -> bool {
+        match (self, other) {
+            (PhotoChange::Set(a), PhotoChange::Set(b)) => Arc::ptr_eq(&a.jpeg, &b.jpeg),
+            (PhotoChange::Remove, PhotoChange::Remove) => true,
+            _ => false,
+        }
+    }
+
+    fn send(&self, api: &Api) -> Result<(), Error> {
+        match self {
+            PhotoChange::Set(photo) => api.put_photo(&photo.jpeg),
+            PhotoChange::Remove => api.delete_photo(),
+        }
+    }
+}
+
+struct ReceivedPhoto {
+    key: String,
+    bitmap: Option<Bitmap>,
 }
 
 /// 出来事は文章ではなく中身を残し、表示するときの言語で文章にする
@@ -113,82 +156,42 @@ pub struct Arde {
     invite: String,
     saving: bool,
     form_error: Option<Error>,
+
+    renderer: card::Renderer,
+    photo: Option<Bitmap>,
+    photo_change: Option<PhotoChange>,
+    photo_epoch: u64,
+    picks: u64,
+    picking: bool,
+    received: HashMap<i64, ReceivedPhoto>,
+
+    popout: Option<Subject>,
+    popout_focus: bool,
+    return_focus: Option<Subject>,
+    export: Option<Bitmap>,
 }
 
 fn toast_window() -> Window {
     Window::named("notice")
 }
 
-fn icon() -> Bitmap {
-    // 青い角丸の中に白い丸
-    let mut pixels = Vec::with_capacity(32 * 32 * 4);
-    for y in 0..32i32 {
-        for x in 0..32i32 {
-            let (dx, dy) = (x * 2 - 31, y * 2 - 31);
-            let corner = (dx.abs() - 17).max(0).pow(2) + (dy.abs() - 17).max(0).pow(2) <= 14 * 14;
-            let dot = dx * dx + dy * dy <= 13 * 13;
-            pixels.extend(if dot { [255, 255, 255, 255] } else if corner { [0, 120, 212, 255] } else { [0; 4] });
-        }
-    }
-    Bitmap::from_rgba(32, 32, pixels).expect("32×32")
-}
-
-/// Windows 11 (Fluent) の配色と寸法
-fn theme(base: Theme) -> Theme {
-    let hex = Color::hex;
-    let sized = Theme {
-        radius_sm: 4.0,
-        radius: 4.0,
-        radius_lg: 8.0,
-        row_height: 36.0,
-        // 影は使わない。面の区別は色と枠線だけ
-        shadow: hex(0x000000).alpha(0.0),
-        ..base
-    };
-    if base.is_dark() {
-        Theme {
-            background: hex(0x202020),
-            surface: hex(0x2b2b2b),
-            muted: hex(0x353535),
-            foreground: hex(0xffffff),
-            muted_foreground: hex(0xb4b4b4),
-            border: hex(0x1d1d1d),
-            border_strong: hex(0x505050),
-            secondary: hex(0x373737),
-            secondary_foreground: hex(0xffffff),
-            ..sized.with_accent(hex(0x60cdff))
-        }
-    } else {
-        let light = Theme {
-            background: hex(0xf3f3f3),
-            surface: hex(0xffffff),
-            muted: hex(0xeaeaea),
-            foreground: hex(0x1b1b1b),
-            muted_foreground: hex(0x5d5d5d),
-            border: hex(0xe5e5e5),
-            border_strong: hex(0xc7c7c7),
-            secondary: hex(0xfbfbfb),
-            secondary_foreground: hex(0x1b1b1b),
-            ..sized
-        };
-        // 自動判定は黒になるが、Windows はライトの青の上に白を使う
-        Theme { accent_foreground: hex(0xffffff), ..light.with_accent(hex(0x0078d4)) }
-    }
-}
-
 /// 言語ごとのフォントは FontKind::Custom として全部読み込んでおき、切り替えは描画側で行う
-fn options(lang: Lang) -> Options {
+fn fonts(lang: Lang) -> FontSet {
     let mut fonts = FontSet::default();
     fonts.ui = lang.fonts();
     for each in Lang::ALL {
         fonts.add(FontStack::proportional(each.fonts()));
     }
     fonts.cjk_language = Some(lang.tag().to_owned());
+    fonts
+}
+
+fn options(lang: Lang) -> Options {
     Options::new("ARDE")
         .app_id(APP_ID)
         .icon(icon())
         .locale(lang.locale())
-        .fonts(fonts)
+        .fonts(fonts(lang))
         .themes(theme(Theme::light()), theme(Theme::dark()))
 }
 
@@ -197,7 +200,7 @@ fn font_kind(lang: Lang) -> FontKind {
 }
 
 fn main_window(lang: Lang) -> Options {
-    options(lang).size(1100, 680).min_size(880, 560)
+    options(lang).size(1360, 800).min_size(960, 600)
 }
 
 fn tray_menu(s: &Strings) -> TrayMenu {
@@ -236,6 +239,17 @@ impl Arde {
             invite: String::new(),
             saving: false,
             form_error: None,
+            renderer: card::Renderer::new(),
+            photo: None,
+            photo_change: None,
+            photo_epoch: 0,
+            picks: 0,
+            picking: false,
+            received: HashMap::new(),
+            popout: None,
+            popout_focus: false,
+            return_focus: None,
+            export: None,
         }
     }
 
@@ -288,6 +302,80 @@ impl Arde {
         self.spawn(move |api| Message::Cards(first(&api).and_then(|()| Ok((api.encounters()?, api.blocks()?)))));
     }
 
+    fn draft_photo(&self) -> Option<&Bitmap> {
+        match &self.photo_change {
+            Some(PhotoChange::Set(photo)) => Some(&photo.bitmap),
+            Some(PhotoChange::Remove) => None,
+            None => self.photo.as_ref(),
+        }
+    }
+
+    fn fetch_own_photo(&self) {
+        let epoch = self.photo_epoch;
+        self.spawn(move |api| Message::OwnPhoto(epoch, api.own_photo().ok().and_then(|bytes| photo::load(&bytes).ok())));
+    }
+
+    fn fetch_received_photo(&mut self, id: i64) {
+        let key = self.cards.iter().find(|encounter| encounter.id == id).and_then(|encounter| encounter.card.photo.clone());
+        let Some(key) = key else {
+            self.received.remove(&id);
+            return;
+        };
+        if self.received.get(&id).is_some_and(|photo| photo.key == key && photo.bitmap.is_some()) {
+            return;
+        }
+        self.received.insert(id, ReceivedPhoto { key: key.clone(), bitmap: None });
+        self.spawn(move |api| {
+            let bitmap = api.encounter_photo(id).ok().and_then(|bytes| photo::load(&bytes).ok());
+            Message::ReceivedPhoto(id, key, bitmap)
+        });
+    }
+
+    fn pick_photo(&mut self, path: PathBuf) {
+        self.picks += 1;
+        self.picking = true;
+        let pick = self.picks;
+        self.spawn(move |_| Message::Picked(pick, photo::prepare(&path)));
+    }
+
+    fn remove_photo(&mut self) {
+        self.picks += 1;
+        self.picking = false;
+        self.photo_change = self.photo.is_some().then_some(PhotoChange::Remove);
+    }
+
+    fn discard_photo_change(&mut self) {
+        self.picks += 1;
+        self.picking = false;
+        self.photo_change = None;
+    }
+
+    fn save_card(&mut self, card: Card) {
+        let invite = self.invite.trim().to_owned();
+        let change = self.photo_change.clone();
+        self.saving = true;
+        self.form_error = None;
+        self.spawn(move |api| {
+            let result = api.put_card(&card, &invite);
+            let photo = change.filter(|_| result.is_ok()).map(|change| {
+                let sent = change.send(&api);
+                (change, sent)
+            });
+            Message::Saved(Box::new(card), result, photo)
+        });
+    }
+
+    fn photo_sent(&mut self, change: PhotoChange) {
+        self.photo_epoch += 1;
+        if self.photo_change.as_ref().is_some_and(|pending| pending.same(&change)) {
+            self.photo_change = None;
+        }
+        self.photo = match change {
+            PhotoChange::Set(photo) => Some(photo.bitmap),
+            PhotoChange::Remove => None,
+        };
+    }
+
     fn notify(&mut self, notice: Option<Notice>) {
         let config = self.config();
         if let Some(vr) = &self.vr {
@@ -316,18 +404,35 @@ impl Arde {
                         self.cards = cards;
                         self.blocks = blocks;
                         self.cards_error = None;
+                        self.received.retain(|id, _| self.cards.iter().any(|encounter| encounter.id == *id));
+                        if let Some(id) = self.selected {
+                            self.fetch_received_photo(id);
+                        }
                     }
                     Err(error) => self.cards_error = Some(error),
                 }
             }
-            Message::Saved(card, result) => {
+            Message::Saved(card, result, photo) => {
+                let card = *card;
                 self.saving = false;
                 self.reached(&result);
                 match result {
                     Ok(()) => {
-                        self.form = card.clone();
+                        if profile::cleaned(&self.form) == card {
+                            self.form = card.clone();
+                        }
                         self.update_config(|config| config.card = card);
-                        self.toasts.push(Toast::Success(s.saved.to_owned()));
+                        match photo {
+                            Some((_, Err(error))) => {
+                                self.toasts.push(Toast::Error(s.photo_failed.replace("{}", &s.error(&error))));
+                            }
+                            sent => {
+                                if let Some((change, _)) = sent {
+                                    self.photo_sent(change);
+                                }
+                                self.toasts.push(Toast::Success(s.saved.to_owned()));
+                            }
+                        }
                     }
                     Err(error) => {
                         self.toasts.push(Toast::Error(s.error(&error)));
@@ -343,11 +448,40 @@ impl Arde {
                         self.update_config(|config| config.card = Card::default());
                         self.form = Card::default();
                         self.cards.clear();
+                        self.received.clear();
+                        self.discard_photo_change();
+                        self.photo_epoch += 1;
+                        self.photo = None;
                         self.toasts.push(Toast::Success(s.card_deleted.to_owned()));
                     }
                     Err(error) => self.form_error = Some(error),
                 }
             }
+            Message::OwnPhoto(epoch, bitmap) => {
+                if epoch == self.photo_epoch {
+                    self.photo = bitmap;
+                }
+            }
+            Message::ReceivedPhoto(id, key, bitmap) => {
+                if let Some(photo) = self.received.get_mut(&id).filter(|photo| photo.key == key) {
+                    photo.bitmap = bitmap;
+                }
+            }
+            Message::Picked(pick, result) => {
+                if pick != self.picks {
+                    return;
+                }
+                self.picking = false;
+                match result {
+                    Ok(photo) => self.photo_change = Some(PhotoChange::Set(photo)),
+                    Err(PhotoError::Unreadable) => self.toasts.push(Toast::Error(s.photo_unreadable.to_owned())),
+                    Err(PhotoError::TooLarge) => self.toasts.push(Toast::Error(s.photo_limit.to_owned())),
+                }
+            }
+            Message::Exported(result) => self.toasts.push(match result {
+                Ok(()) => Toast::Success(s.image_saved.to_owned()),
+                Err(reason) => Toast::Error(s.image_failed.replace("{}", &reason)),
+            }),
         }
     }
 
@@ -424,6 +558,9 @@ impl Arde {
         }
         // 件数の表示と、サーバーに届くかの確認を兼ねる
         self.reload(|_| Ok(()));
+        if !self.config().card.id.is_empty() {
+            self.fetch_own_photo();
+        }
         app.open_window(Window::MAIN, main_window(self.lang));
     }
 
@@ -473,18 +610,57 @@ impl Arde {
     fn nav(&mut self, ui: &mut Ui<'_>, page: Page, label: &str, icon: IconName) {
         let t = ui.theme();
         let selected = self.page == page;
-        let fill = if selected { t.muted } else { t.muted.alpha(0.0) };
+        let highlight = theme::selected(&t);
+        let fill = if selected { highlight } else { highlight.alpha(0.0) };
         ui.row().w_fill().items_center().bg(fill).rounded(4).children(|ui| {
             // 選択中の印(設定アプリと同じ左の短い線)
-            let mark = if selected { t.accent } else { t.accent.alpha(0.0) };
+            let ink = theme::accent_ink(&t);
+            let mark = if selected { ink } else { ink.alpha(0.0) };
             ui.column().w(3).h(16).rounded(2).bg(mark).children(|_| {});
-            let item = ui.sidebar_item(&mut self.page, page, label).icon(icon);
-            if page == Page::Book && !self.cards.is_empty() {
-                item.badge(self.cards.len());
-            }
+            ui.with_theme(Theme { muted: highlight, ..t }, |ui| {
+                let item = ui.sidebar_item(&mut self.page, page, label).icon(icon);
+                if page == Page::Book && !self.cards.is_empty() {
+                    item.badge(self.cards.len());
+                }
+            });
         });
     }
+
+    fn file_dialogs(&mut self, ui: &mut Ui<'_>) {
+        let s = self.lang.strings();
+        match ui.file_dialog_outcome(PHOTO_DIALOG) {
+            Some(FileDialogOutcome::Chosen([path, ..])) => {
+                let path = path.clone();
+                self.pick_photo(path);
+            }
+            Some(FileDialogOutcome::Unavailable) => {
+                self.toasts.push(Toast::Error(s.photo_unreadable.to_owned()));
+                ui.request_repaint();
+            }
+            _ => {}
+        }
+        match ui.file_dialog_outcome(SAVE_DIALOG) {
+            Some(FileDialogOutcome::Chosen([path, ..])) => {
+                let mut path = path.clone();
+                if path.extension().is_none() {
+                    path.set_extension("png");
+                }
+                if let Some(bitmap) = self.export.take() {
+                    self.spawn(move |_| Message::Exported(export::write_png(&bitmap, &path)));
+                }
+            }
+            Some(FileDialogOutcome::Unavailable) => {
+                self.export = None;
+                self.toasts.push(Toast::Error(s.image_failed.replace("{}", "")));
+                ui.request_repaint();
+            }
+            Some(_) => self.export = None,
+            None => {}
+        }
+    }
+
     fn main_view(&mut self, ui: &mut Ui<'_>) {
+        self.file_dialogs(ui);
         for toast in self.toasts.drain(..) {
             match toast {
                 Toast::Success(text) => {
@@ -495,7 +671,8 @@ impl Arde {
                 }
             }
         }
-        ui.row().fill().font(font_kind(self.lang)).children(|ui| {
+        let covered = self.popout.is_some();
+        ui.row().fill().font(font_kind(self.lang)).disabled(covered).children(|ui| {
             self.sidebar(ui);
             ui.key(self.page as u8, |ui| {
                 ui.column().fill().children(|ui| match self.page {
@@ -506,6 +683,7 @@ impl Arde {
                 });
             });
         });
+        self.popout(ui);
     }
 
     fn notice_window(&mut self, ui: &mut Ui<'_>) {

@@ -2,8 +2,9 @@
 
 use cpui::{IconName, Ui};
 
-use super::widgets::{self, Face};
-use super::{Arde, Page};
+use super::preview::Subject;
+use super::widgets::{self, GUTTER};
+use super::{Arde, Page, SIDEBAR};
 use crate::api::Error;
 use crate::exchange::{HOLD, Phase};
 
@@ -22,30 +23,20 @@ impl Arde {
         });
     }
 
-    /// 設定アプリの「システム」の先頭と同じ、小さい絵と名前の帯
     fn hero(&mut self, ui: &mut Ui<'_>) {
         let s = self.lang.strings();
-        let t = ui.theme();
-        let card = self.config.lock().unwrap().card.clone();
-        let face = Face { id: &card.id, name: &card.name, message: &card.message, links: &card.links };
-        let name = face.name_or(s);
-        ui.row().w_fill().pb(16).gap(16).items_center().children(|ui| {
-            // 名刺の小さい絵(91:55)
-            ui.row().w(106).h(64).center().bg_surface().border(1, t.border).rounded(4).children(|ui| {
-                ui.avatar(name);
-            });
-            ui.column().w_fill().gap(2).children(|ui| {
-                ui.text(name).text_size(16.0).font_semibold().truncate();
-                if !card.id.is_empty() {
-                    ui.text(format_args!("@{}", card.id)).text_sm().muted().truncate();
-                }
-                let label = if card.id.is_empty() { s.btn_create_card } else { s.btn_edit };
-                if ui.button(label).link().small().clicked() {
-                    self.page = Page::Profile;
-                }
-            });
+        let registered = !self.config.lock().unwrap().card.id.is_empty();
+        let (window_width, window_height) = ui.window_size();
+        let width = (window_width - SIDEBAR - GUTTER * 2.0).min((window_height - 256.0) * 16.0 / 9.0);
+        self.preview(ui, Subject::Saved, width);
+        ui.row().w(width.floor()).pt(8).pb(8).gap(8).items_center().children(|ui| {
+            let label = if registered { s.btn_edit } else { s.btn_create_card };
+            if ui.button(label).outline().small().clicked() {
+                self.page = Page::Profile;
+            }
+            ui.spacer();
             let count = s.book_subtitle.replace("{}", &self.cards.len().to_string());
-            if ui.button(count).ghost().icon(IconName::Users).clicked() {
+            if ui.button(count).ghost().small().icon(IconName::Users).clicked() {
                 self.page = Page::Book;
                 self.reload(|_| Ok(()));
             }

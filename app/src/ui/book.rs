@@ -2,8 +2,9 @@
 
 use cpui::{IconName, Ui};
 
-use super::widgets::{self, Face, GUTTER};
-use super::{Arde, Toast};
+use super::preview::Subject;
+use super::widgets::{self, GUTTER};
+use super::{Arde, SIDEBAR, Toast};
 use crate::api::Encounter;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -90,6 +91,9 @@ impl Arde {
                     });
                     if response.clicked() {
                         self.selected = (!open).then_some(encounter.id);
+                        if !open {
+                            self.fetch_received_photo(encounter.id);
+                        }
                     }
                     if open {
                         self.card_detail(ui, &encounter);
@@ -105,8 +109,12 @@ impl Arde {
         let mut copied = false;
 
         ui.separator();
-        let face = Face { id: &card.id, name: &card.name, message: &card.message, links: &card.links };
-        widgets::card_preview(ui, s, &face);
+        let (window_width, window_height) = ui.window_size();
+        let width = (window_width - SIDEBAR - GUTTER * 2.0 - 34.0).min((window_height - 280.0) * 16.0 / 9.0);
+        ui.column().w_fill().py(16).gap(8).items_center().children(|ui| {
+            self.preview(ui, Subject::Received(encounter.id), width);
+            self.save_button(ui, Subject::Received(encounter.id));
+        });
 
         ui.separator();
         detail(ui, s.field_id, &format!("@{}", card.id), |ui| {
@@ -179,9 +187,11 @@ fn detail(ui: &mut Ui<'_>, label: &str, value: &str, control: impl FnOnce(&mut U
 mod tests {
     use super::*;
     use crate::api::Profile;
+    use crate::config::Card;
 
     fn encounter(id: i64, name: &str) -> Encounter {
-        Encounter { id, at: String::new(), card: Profile { name: name.into(), ..Profile::default() } }
+        let card = Card { name: name.into(), ..Card::default() };
+        Encounter { id, at: String::new(), card: Profile { card, ..Profile::default() } }
     }
 
     #[test]

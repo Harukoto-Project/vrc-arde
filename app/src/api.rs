@@ -1,6 +1,7 @@
 //! ARDEのAPI。どの呼び出しも待つので、画面のスレッドからは呼ばない。
 
 use std::fmt;
+use std::ops::Deref;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, Mac};
@@ -8,7 +9,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use ureq::http::{Method, Request};
+use ureq::Body;
+use ureq::http::{Method, Request, Response};
 
 use crate::config::{Card, Config, hex};
 use crate::i18n::Lang;
@@ -16,11 +18,18 @@ use crate::i18n::Lang;
 #[derive(Deserialize, Clone, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Profile {
-    pub id: String,
-    pub name: String,
-    pub message: String,
-    pub links: Vec<String>,
+    #[serde(flatten)]
+    pub card: Card,
     pub vrc_name: String,
+    pub photo: Option<String>,
+}
+
+impl Deref for Profile {
+    type Target = Card;
+
+    fn deref(&self) -> &Card {
+        &self.card
+    }
 }
 
 #[derive(Deserialize, Clone)]
@@ -53,6 +62,7 @@ impl fmt::Display for Error {
 /// ビルド時に決まる接続先と署名鍵(build.rs)
 const BASE: &str = env!("ARDE_API_URL");
 const APP_KEY: &str = env!("ARDE_APP_KEY");
+const MAX_PHOTO_RESPONSE: u64 = 8 * 1024 * 1024;
 
 /// サーバー(api/src/index.ts の署名の確認)と同じ組み立て方
 fn sign(app_key: &str, method: &str, path: &str, time: u64, key: &str, body: &[u8]) -> String {
@@ -60,6 +70,10 @@ fn sign(app_key: &str, method: &str, path: &str, time: u64, key: &str, body: &[u
     let mut mac = Hmac::<Sha256>::new_from_slice(app_key.as_bytes()).expect("HMACは任意の長さの鍵を使える");
     mac.update(message.as_bytes());
     hex(&mac.finalize().into_bytes())
+}
+
+fn network(error: impl fmt::Display) -> Error {
+    Error::Network(error.to_string())
 }
 
 pub struct Api {
@@ -77,8 +91,19 @@ impl Api {
     }
 
     fn send<T: DeserializeOwned>(&self, method: Method, path: &str, body: Option<Value>, invite: &str) -> Result<T, Error> {
+        let body = body.map(|body| ("application/json", body.to_string().into_bytes()));
+        let mut response = self.call(method, path, body, invite)?;
+        if response.status() == 204 {
+            return serde_json::from_value(Value::Null).map_err(network);
+        }
+        let text = response.body_mut().read_to_string().map_err(network)?;
+        let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        serde_json::from_value(value).map_err(network)
+    }
+
+    fn call(&self, method: Method, path: &str, body: Option<(&str, Vec<u8>)>, invite: &str) -> Result<Response<Body>, Error> {
         // 署名した内容と同じバイト列を送る
-        let body = body.map_or_else(Vec::new, |body| body.to_string().into_bytes());
+        let (kind, body) = body.unwrap_or_default();
         let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
         let mut request = Request::builder()
             .uri(format!("{}{path}", BASE.trim_end_matches('/')))
@@ -92,22 +117,38 @@ impl Api {
         let response = if body.is_empty() {
             request.body(()).map(|request| self.agent.run(request))
         } else {
-            request.header("content-type", "application/json").body(body).map(|request| self.agent.run(request))
+            request.header("content-type", kind).body(body).map(|request| self.agent.run(request))
         };
-        let response = response.map_err(|error| Error::Network(error.to_string()))?;
-        let mut response = response.map_err(|error| Error::Network(error.to_string()))?;
+        let mut response = response.map_err(network)?.map_err(network)?;
         let status = response.status();
-        // 本文のない返事にも content-encoding が付くことがあるので、読みに行かない
-        if status == 204 {
-            return serde_json::from_value(Value::Null).map_err(|error| Error::Network(error.to_string()));
+        if status.is_success() {
+            return Ok(response);
         }
-        let text = response.body_mut().read_to_string().map_err(|error| Error::Network(error.to_string()))?;
+        let text = response.body_mut().read_to_string().map_err(network)?;
         let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if !status.is_success() {
-            let code = value["error"].as_str().map_or_else(|| status.as_u16().to_string(), str::to_owned);
-            return Err(Error::Api(code));
-        }
-        serde_json::from_value(value).map_err(|error| Error::Network(error.to_string()))
+        let code = value["error"].as_str().map_or_else(|| status.as_u16().to_string(), str::to_owned);
+        Err(Error::Api(code))
+    }
+
+    fn photo(&self, path: &str) -> Result<Vec<u8>, Error> {
+        let mut response = self.call(Method::GET, path, None, "")?;
+        response.body_mut().with_config().limit(MAX_PHOTO_RESPONSE).read_to_vec().map_err(network)
+    }
+
+    pub fn put_photo(&self, jpeg: &[u8]) -> Result<(), Error> {
+        self.call(Method::PUT, "/v1/card/photo", Some(("image/jpeg", jpeg.to_vec())), "").map(drop)
+    }
+
+    pub fn delete_photo(&self) -> Result<(), Error> {
+        self.send(Method::DELETE, "/v1/card/photo", None, "")
+    }
+
+    pub fn own_photo(&self) -> Result<Vec<u8>, Error> {
+        self.photo("/v1/card/photo")
+    }
+
+    pub fn encounter_photo(&self, id: i64) -> Result<Vec<u8>, Error> {
+        self.photo(&format!("/v1/encounters/{id}/photo"))
     }
 
     pub fn put_card(&self, card: &Card, invite: &str) -> Result<(), Error> {
@@ -163,6 +204,22 @@ impl Api {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
+    use crate::config::Palette;
+
+    #[test]
+    fn 相手の名刺は足りない項目を既定値で読む() {
+        let old = json!({ "id": "abc", "name": "n", "vrcName": "v" });
+        let profile: super::Profile = serde_json::from_value(old).unwrap();
+        assert_eq!((profile.name.as_str(), profile.vrc_name.as_str(), profile.photo.as_deref()), ("n", "v", None));
+        assert_eq!(profile.palette, Palette::Cyan);
+        let new = json!({ "name": "n", "palette": "mint", "photo": "ab", "weekday": { "start": 1, "end": 2 } });
+        let profile: super::Profile = serde_json::from_value(new).unwrap();
+        assert_eq!((profile.palette, profile.photo.as_deref()), (Palette::Mint, Some("ab")));
+        assert_eq!(profile.weekday.map(|hours| hours.end), Some(2));
+    }
+
     /// サーバー側と同じ値になることを確かめる(期待値は Node の crypto で計算したもの)
     #[test]
     fn signature_matches_the_server() {

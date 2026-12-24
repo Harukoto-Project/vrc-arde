@@ -2,9 +2,10 @@
 
 use std::time::{Duration, Instant};
 
-use cpui::{IconName, Ui};
+use cpui::{IconName, Theme, Ui};
 
 use crate::exchange::HOLD;
+use crate::theme;
 
 pub const WIDTH: f32 = 380.0;
 pub const HEIGHT: f32 = 104.0;
@@ -48,17 +49,20 @@ impl Notice {
 }
 
 pub fn view(ui: &mut Ui<'_>, notice: &Notice) {
-    let card = ui.row().fill().px(20).gap(16).items_center().rounded(18).bg_surface().bordered();
+    let t = ui.theme();
+    let card = ui.row().fill().px(20).gap(16).items_center().rounded(8).bg_surface().bordered();
     card.children(|ui| {
         match notice.kind {
             Kind::Success => {
-                ui.icon(IconName::Check);
+                ui.icon(IconName::Check).text_color(t.success);
             }
             Kind::Error => {
-                ui.icon(IconName::Close);
+                ui.icon(IconName::Close).text_color(t.danger);
             }
             Kind::Charging | Kind::Waiting => {
-                ui.spinner();
+                ui.with_theme(Theme { accent: theme::accent_ink(&t), ..t }, |ui| {
+                    ui.spinner();
+                });
             }
         }
         ui.column().w_fill().gap(6).children(|ui| {

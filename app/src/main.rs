@@ -8,11 +8,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+mod card;
 mod config;
 mod engine;
 mod exchange;
+mod export;
 mod i18n;
 mod notice;
+mod photo;
+mod theme;
 mod ui;
 mod vr;
 mod vrchat;

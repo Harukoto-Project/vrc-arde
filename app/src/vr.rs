@@ -13,6 +13,7 @@ use cpui::{App, Context, Offscreen, Theme, Ui};
 use libloading::Library;
 
 use crate::notice::{self, Kind, Notice};
+use crate::theme::theme;
 
 /// EVRApplicationType
 const OVERLAY: i32 = 2;
@@ -134,7 +135,7 @@ impl App for Painter {
 /// 通知を画像にする。OpenVRは乗算していないアルファを受け取る
 fn render(notice: &Notice) -> Option<(Vec<u8>, u32, u32)> {
     let mut target = Offscreen::new_transparent(notice::WIDTH, notice::HEIGHT, 2.0).ok()?;
-    Context::new(Theme::dark()).frame(&mut target, &mut Painter(notice.clone()));
+    Context::new(theme(Theme::dark())).frame(&mut target, &mut Painter(notice.clone()));
     let snapshot = target.snapshot();
     let mut rgba = Vec::with_capacity(snapshot.pixels.len() * 4);
     for pixel in &snapshot.pixels {
