@@ -1,0 +1,17 @@
+{
+  "name": "arde-api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "setup": "wrangler d1 migrations apply arde --local",
+    "dev": "wrangler dev",
+    "check": "wrangler types && tsc --noEmit"
+  },
+  "dependencies": {
+    "hono": "^5.0.5"
+  },
+  "devDependencies": {
+    "typescript": "^7.1.2",
+    "wrangler": "^4.177.0"
+  }
+}
