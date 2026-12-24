@@ -1,0 +1,29 @@
+[package]
+name = "arde"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# 上のフォルダの Cargo.toml をワークスペースとして探さない
+[workspace]
+
+[dependencies]
+cpui = "0.4.3"
+cpui-desktop = "0.4.3"
+getrandom = "0.3"
+jiff = "0.2"
+libloading = "0.8"
+rosc = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "3", features = ["json"] }
+
+# CPUIはCPUで描くので、開発ビルドでも依存は最適化する
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
