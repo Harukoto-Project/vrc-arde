@@ -20,6 +20,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { signedHeaders } from "../app/lib/sign.mjs";
 
 const PREFIX = "/avatar/parameters/ARDE/";
 const FX = ["消灯", "チャージ中", "成功", "失敗", "相手を待っている"];
@@ -43,7 +44,8 @@ function readJson(path) {
   }
 }
 
-const config = { api: "http://127.0.0.1:8787", osc_in: 9001, osc_out: 9000, ...readJson(options.config) };
+// 接続先と署名鍵は、アプリのビルドと同じ環境変数で指定する(省略時は手元の wrangler dev)
+const config = { osc_in: 9001, osc_out: 9000, ...readJson(options.config), api: process.env.ARDE_API_URL ?? "http://127.0.0.1:8787" };
 const partnersPath = join(dirname(options.config), "sim-partners.json");
 
 function log(message) {
@@ -136,10 +138,11 @@ function room() {
 }
 
 async function call(key, method, path, body) {
+  const payload = body ? JSON.stringify(body) : undefined;
   const response = await fetch(config.api + path, {
     method,
-    headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-    body: body && JSON.stringify(body),
+    headers: { ...signedHeaders(key, method, path, payload), "content-type": "application/json" },
+    body: payload,
     signal: AbortSignal.timeout(20_000),
   }).catch((error) => {
     throw new Error(`API に接続できません (${config.api}): ${error.cause?.code ?? error.message}`);

@@ -113,7 +113,6 @@ pub struct Arde {
     invite: String,
     saving: bool,
     form_error: Option<Error>,
-    api_url: String,
 }
 
 fn toast_window() -> Window {
@@ -210,7 +209,6 @@ impl Arde {
         Arde {
             lang: Lang::resolve(&config.language),
             page: if config.card.id.is_empty() { Page::Profile } else { Page::Home },
-            api_url: config.api.clone(),
             form: config.card.clone(),
             config: Arc::new(Mutex::new(config)),
             path,

@@ -11,6 +11,7 @@ publish = false
 cpui = "0.4.3"
 cpui-desktop = "0.4.3"
 getrandom = "0.3"
+hmac = "0.12"
 jiff = "0.2"
 libloading = "0.8"
 rosc = "0.11"

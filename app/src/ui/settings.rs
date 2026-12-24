@@ -44,19 +44,6 @@ impl Arde {
             changed |= ui.switch(&mut config.solo, "").aria_label(s.solo).changed();
         });
 
-        section(ui, s.sec_connection);
-        setting(ui, IconName::Server, s.api_url, s.api_url_hint, |ui| {
-            let input = ui.text_input(&mut self.api_url).w(CONTROL_WIDTH).aria_label(s.api_url);
-            if input.lost_focus() {
-                let url = self.api_url.trim().to_owned();
-                if url != config.api {
-                    self.update_config(|saved| saved.api = url);
-                    self.server = None;
-                    self.reload(|_| Ok(()));
-                }
-            }
-        });
-
         section(ui, s.sec_blocked);
         let mut unblock = None;
         if self.blocks.is_empty() {

@@ -17,7 +17,6 @@ pub struct Card {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Config {
-    pub api: String,
     pub key: String,
     pub card: Card,
     /// 画面の言語("ja" など)。空ならOSの言語に合わせる
@@ -33,7 +32,6 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            api: "http://127.0.0.1:8787".into(),
             key: String::new(),
             card: Card::default(),
             language: String::new(),

@@ -1,11 +1,13 @@
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import type { Outcome, Profile } from "./room";
 
 export { Room } from "./room";
 
 type App = {
+  // APP_KEY はアプリの署名鍵(ビルド時の ARDE_APP_KEY と同じ値)。
   // INVITE_CODE を設定すると、新しい名刺の登録に招待コードが必要になる
-  Bindings: Env & { INVITE_CODE?: string };
+  Bindings: Env & { APP_KEY?: string; INVITE_CODE?: string; REGISTRATIONS_PER_DAY?: string };
   Variables: { keyHash: string };
 };
 
@@ -13,17 +15,40 @@ type Card = Omit<Profile, "id" | "vrcName">;
 
 const ERROR_STATUS = { no_partner: 408, busy: 409, cancelled: 409 } as const;
 
+/** アプリの時計のずれと、署名の使い回しを許す秒数 */
+const SIGNATURE_WINDOW = 300;
+
 const app = new Hono<App>();
 
 app.use("/v1/*", async (c, next) => {
-  const { success } = await c.env.LIMITER.limit({ key: c.req.header("cf-connecting-ip") ?? "local" });
+  const { success } = await c.env.LIMITER.limit({ key: network(c.req.header("cf-connecting-ip")) });
   if (!success) return c.json({ error: "rate_limited" }, 429);
 
   // 鍵はアプリが生成する。サーバーにはハッシュだけを残す
   const key = c.req.header("authorization")?.match(/^Bearer ([0-9a-f]{64})$/)?.[1];
   if (!key) return c.json({ error: "unauthorized" }, 401);
-  c.set("keyHash", hex(await sha256(key)));
+  const keyHash = hex(await sha256(key));
+  c.set("keyHash", keyHash);
   c.header("Cache-Control", "no-store");
+  await next();
+});
+
+app.use("/v1/*", bodyLimit({ maxSize: 16 * 1024, onError: (c) => c.json({ error: "too_large" }, 413) }));
+
+// 公式アプリが署名した呼び出しだけを受け付ける(app/src/api.rs の sign と同じ組み立て方)
+app.use("/v1/*", async (c, next) => {
+  if (!c.env.APP_KEY) return c.json({ error: "server_misconfigured" }, 500);
+
+  const time = c.req.header("x-arde-time") ?? "";
+  const signature = c.req.header("x-arde-signature") ?? "";
+  if (!/^\d{1,12}$/.test(time) || !/^[0-9a-f]{64}$/.test(signature)) return c.json({ error: "bad_signature" }, 401);
+  if (Math.abs(Date.now() / 1000 - Number(time)) > SIGNATURE_WINDOW) return c.json({ error: "clock_skew" }, 401);
+
+  const body = await c.req.arrayBuffer();
+  const message = [c.req.method, new URL(c.req.url).pathname, time, c.get("keyHash"), hex(await crypto.subtle.digest("SHA-256", body))];
+  const appKey = await crypto.subtle.importKey("raw", new TextEncoder().encode(c.env.APP_KEY), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const valid = await crypto.subtle.verify("HMAC", appKey, Uint8Array.from(signature.match(/../g)!, (byte) => parseInt(byte, 16)), new TextEncoder().encode(message.join("\n")));
+  if (!valid) return c.json({ error: "bad_signature" }, 401);
   await next();
 });
 
@@ -43,6 +68,21 @@ app.put("/v1/card", async (c) => {
     return c.json({ error: "invite_required" }, 403);
   }
 
+  // 署名鍵がアプリから抜き出されても大量登録できないように、回線ごとに1日の新規登録数を抑える
+  const source = exists ? null : hex(await sha256(network(c.req.header("cf-connecting-ip"))));
+  if (source) {
+    const limit = Number(c.env.REGISTRATIONS_PER_DAY ?? 5);
+    await c.env.DB.prepare("DELETE FROM registrations WHERE day < date('now')").run();
+    const reserved = await c.env.DB.prepare(
+      `INSERT INTO registrations (source, day, count) VALUES (?1, date('now'), 1)
+       ON CONFLICT (source, day) DO UPDATE SET count = count + 1 WHERE count < ?2
+       RETURNING count`,
+    )
+      .bind(source, limit)
+      .first();
+    if (!reserved) return c.json({ error: "registration_limit" }, 429);
+  }
+
   try {
     await c.env.DB.prepare(
       `INSERT INTO cards (key_hash, id, data) VALUES (?, ?, ?)
@@ -51,7 +91,13 @@ app.put("/v1/card", async (c) => {
       .bind(keyHash, input.id, JSON.stringify(input.card))
       .run();
   } catch (error) {
-    if (String(error).includes("UNIQUE constraint failed: cards.id")) return c.json({ error: "id_taken" }, 409);
+    if (String(error).includes("UNIQUE constraint failed: cards.id")) {
+      // IDの重複は登録数に数えない
+      if (source) {
+        await c.env.DB.prepare("UPDATE registrations SET count = count - 1 WHERE source = ? AND day = date('now')").bind(source).run();
+      }
+      return c.json({ error: "id_taken" }, 409);
+    }
     throw error;
   }
   return c.json({ id: input.id });
@@ -169,6 +215,18 @@ async function ownCard(db: D1Database, keyHash: string) {
 function roomOf(body: unknown) {
   const room = (body as { room?: unknown } | null)?.room;
   return typeof room === "string" && /^[0-9a-f]{64}$/.test(room) ? room : null;
+}
+
+/** 回数を数える単位。IPv6は1回線に大量のアドレスが割り当てられるので、/64 にまとめる */
+function network(ip = "local") {
+  if (!ip.includes(":")) return ip;
+  const [head = "", tail = ""] = ip.split("::");
+  const groups = head ? head.split(":") : [];
+  if (ip.includes("::")) {
+    const rest = tail ? tail.split(":") : [];
+    groups.push(...Array<string>(Math.max(0, 8 - groups.length - rest.length)).fill("0"), ...rest);
+  }
+  return groups.slice(0, 4).join(":");
 }
 
 function isText(value: unknown, max: number): value is string {

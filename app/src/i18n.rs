@@ -182,9 +182,6 @@ pub struct Strings {
     pub sec_exchange: &'static str,
     pub solo: &'static str,
     pub solo_hint: &'static str,
-    pub sec_connection: &'static str,
-    pub api_url: &'static str,
-    pub api_url_hint: &'static str,
     pub sec_blocked: &'static str,
     pub blocked_empty: &'static str,
     pub unblock: &'static str,
@@ -207,6 +204,9 @@ pub struct Strings {
     pub err_invalid_card: &'static str,
     pub err_rate_limited: &'static str,
     pub err_no_instance: &'static str,
+    pub err_app: &'static str,
+    pub err_clock: &'static str,
+    pub err_registration_limit: &'static str,
 }
 
 impl Strings {
@@ -225,6 +225,9 @@ impl Strings {
             "invalid_card" => self.err_invalid_card,
             "rate_limited" => self.err_rate_limited,
             "no_instance" => self.err_no_instance,
+            "bad_signature" => self.err_app,
+            "clock_skew" => self.err_clock,
+            "registration_limit" => self.err_registration_limit,
             _ => return self.err_api.replace("{}", code),
         }
         .to_owned()
@@ -328,9 +331,6 @@ static JA: Strings = Strings {
     sec_exchange: "交換",
     solo: "1人で試すモード",
     solo_hint: "自分の左手を相手の手として扱います",
-    sec_connection: "接続",
-    api_url: "APIのURL",
-    api_url_hint: "名刺を保存するサーバー",
     sec_blocked: "ブロックした相手",
     blocked_empty: "ブロックした相手はいません",
     unblock: "解除",
@@ -353,6 +353,9 @@ static JA: Strings = Strings {
     err_invalid_card: "名刺の内容が正しくありません",
     err_rate_limited: "短時間に試しすぎです。少し待ってください",
     err_no_instance: "今いるインスタンスが分かりません(VRChatに入っていますか)",
+    err_app: "このアプリではサーバーに接続できません。最新版にしてください",
+    err_clock: "PCの時計がずれています。時刻を合わせてください",
+    err_registration_limit: "この回線からの新規登録が多すぎます。明日もう一度お試しください",
 };
 
 static EN: Strings = Strings {
@@ -452,9 +455,6 @@ static EN: Strings = Strings {
     sec_exchange: "Exchange",
     solo: "Solo test mode",
     solo_hint: "Treat your own left hand as your partner's",
-    sec_connection: "Connection",
-    api_url: "API URL",
-    api_url_hint: "The server that stores cards",
     sec_blocked: "Blocked people",
     blocked_empty: "You haven't blocked anyone",
     unblock: "Unblock",
@@ -477,6 +477,9 @@ static EN: Strings = Strings {
     err_invalid_card: "The card has invalid content",
     err_rate_limited: "Too many attempts. Wait a moment",
     err_no_instance: "Can't find your instance. Are you in VRChat?",
+    err_app: "This app cannot connect to the server. Update to the latest version",
+    err_clock: "Your PC clock is wrong. Please correct the time",
+    err_registration_limit: "Too many new cards from this network. Try again tomorrow",
 };
 
 static KO: Strings = Strings {
@@ -576,9 +579,6 @@ static KO: Strings = Strings {
     sec_exchange: "교환",
     solo: "혼자 테스트 모드",
     solo_hint: "내 왼손을 상대의 손으로 인식합니다",
-    sec_connection: "연결",
-    api_url: "API URL",
-    api_url_hint: "명함을 저장하는 서버",
     sec_blocked: "차단한 사용자",
     blocked_empty: "차단한 사용자가 없습니다",
     unblock: "해제",
@@ -601,6 +601,9 @@ static KO: Strings = Strings {
     err_invalid_card: "명함 내용이 올바르지 않습니다",
     err_rate_limited: "시도가 너무 많습니다. 잠시 기다려 주세요",
     err_no_instance: "현재 인스턴스를 알 수 없습니다. VRChat에 접속해 있나요?",
+    err_app: "이 앱으로는 서버에 연결할 수 없습니다. 최신 버전으로 업데이트하세요",
+    err_clock: "PC 시계가 맞지 않습니다. 시간을 맞춰 주세요",
+    err_registration_limit: "이 네트워크에서 신규 등록이 너무 많습니다. 내일 다시 시도하세요",
 };
 
 static ZH_HANT: Strings = Strings {
@@ -700,9 +703,6 @@ static ZH_HANT: Strings = Strings {
     sec_exchange: "交換",
     solo: "單人測試模式",
     solo_hint: "將自己的左手視為對方的手",
-    sec_connection: "連線",
-    api_url: "API 網址",
-    api_url_hint: "儲存名片的伺服器",
     sec_blocked: "封鎖名單",
     blocked_empty: "沒有封鎖任何人",
     unblock: "解除封鎖",
@@ -725,6 +725,9 @@ static ZH_HANT: Strings = Strings {
     err_invalid_card: "名片內容不正確",
     err_rate_limited: "嘗試次數過多,請稍候",
     err_no_instance: "無法得知目前所在的房間。你在 VRChat 中嗎?",
+    err_app: "此應用程式無法連線到伺服器,請更新至最新版本",
+    err_clock: "電腦時鐘不準確,請校正時間",
+    err_registration_limit: "此網路的新註冊次數過多,請明天再試",
 };
 
 static ZH_HANS: Strings = Strings {
@@ -824,9 +827,6 @@ static ZH_HANS: Strings = Strings {
     sec_exchange: "交换",
     solo: "单人测试模式",
     solo_hint: "将自己的左手视为对方的手",
-    sec_connection: "连接",
-    api_url: "API 地址",
-    api_url_hint: "保存名片的服务器",
     sec_blocked: "屏蔽名单",
     blocked_empty: "没有屏蔽任何人",
     unblock: "取消屏蔽",
@@ -849,6 +849,9 @@ static ZH_HANS: Strings = Strings {
     err_invalid_card: "名片内容不正确",
     err_rate_limited: "尝试次数过多,请稍候",
     err_no_instance: "无法获取当前所在房间。你在 VRChat 中吗?",
+    err_app: "此应用无法连接到服务器,请更新到最新版本",
+    err_clock: "电脑时钟不准确,请校准时间",
+    err_registration_limit: "此网络的新注册次数过多,请明天再试",
 };
 
 #[cfg(test)]

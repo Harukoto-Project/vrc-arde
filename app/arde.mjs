@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createExchange } from "./lib/exchange.mjs";
 import { encodeInt, parseOsc } from "./lib/osc.mjs";
+import { signedHeaders } from "./lib/sign.mjs";
 import { currentRoom } from "./lib/vrchat.mjs";
 
 const GIMMICK_VERSION = 1;
@@ -54,10 +55,11 @@ function log(message) {
 }
 
 function call(method, path, body, headers = {}) {
+  const payload = JSON.stringify(body);
   return fetch(config.api + path, {
     method,
-    headers: { authorization: `Bearer ${config.key}`, "content-type": "application/json", ...headers },
-    body: JSON.stringify(body),
+    headers: { ...signedHeaders(config.key, method, path, payload), "content-type": "application/json", ...headers },
+    body: payload,
     signal: AbortSignal.timeout(20_000),
   });
 }
